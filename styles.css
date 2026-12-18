@@ -1,0 +1,67 @@
+/* Finance Plot 绘制编辑器样式 */
+
+.fplot-modal {
+  width: min(940px, 94vw);
+}
+
+.fplot-toolbar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 4px 0 8px;
+}
+
+.fplot-toolbar button.fplot-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.fplot-toolbar .fplot-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--background-modifier-border);
+  margin: 0 6px;
+}
+
+.fplot-tb-label {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.fplot-axis-select {
+  max-width: 130px;
+}
+
+.fplot-canvas-wrap {
+  aspect-ratio: 800 / 480;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.fplot-canvas-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.fplot-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 8px 0 2px;
+}
+
+.fplot-btn-row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.fplot-prompt-input {
+  width: 100%;
+  margin: 8px 0;
+}
