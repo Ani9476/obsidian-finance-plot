@@ -34,7 +34,7 @@ Requirements: Obsidian 0.15.0 or newer. Works on desktop and mobile.
 
 Run **Finance Plot: Draw finance sketch** from the command palette, or click any rendered sketch to open the editor again.
 
-- Background: axes (six quadrant layouts) · timeline (0..n ticks) · blank
+- Background: axes (six quadrant layouts) · timeline / number line (presets: 0..14 with 15 ticks, or ranges incl. negative ticks such as -3..3 and -10..4; custom a..b ranges; negative ranges get an arrow on the left too) · blank
 - Tools: line · arrow · dashed line · wavy line · arc · dashed arc · marker · text · move · recolor · delete
 - Marker: pick a solid shape from the toolbar dropdown (dot, triangle, inverted triangle, star, diamond, square, hexagon), click the canvas to place it, and optionally type a label
 - Color: choose red / blue / green / purple / orange / amber / gray from the color dropdown; new lines, arcs, wavy lines, markers and text use it, and the **recolor** tool changes existing elements on click
@@ -90,7 +90,7 @@ All three ways work: paste a code block directly into a Canvas text card (render
 
 命令面板执行「**绘制财务简图**」，或点击已渲染的简图进入绘制器：
 
-- 背景：坐标轴（四象限 / 一象限 / 一四 / 一二 / 二三 / 三四象限可选）· 时间轴（自动刻度 0..n）· 空白
+- 背景：坐标轴（四象限 / 一象限 / 一四 / 一二 / 二三 / 三四象限可选）· 时间轴/数轴（下拉选 0..14、-1..1、-3..3、-10..4、-10..10 或自定义起止刻度；正向默认 15 个刻度；含负数时左端自动加箭头）· 空白
 - 工具：连线 · 箭头 · 虚线（折现辅助线）· 波浪线 · 弧线 · 弧虚线 · 标注点 · 文字 · 移动 · 改色 · 删除
 - 波浪线：操作同连线（逐点点击，双击/右键结束），相邻落点间自动生成正弦波浪，可改色，用来示意波动、不确定、省略
 - 标注点：下拉选实心图形（圆点 / 三角形 / 倒三角 / 五角星 / 菱形 / 正方形 / 六边形），点击画布放置，可附标注文字（留空只放图形）
@@ -134,6 +134,7 @@ mark: t = 3
 
 ## 更新日志
 
+- **1.5.0** 时间轴背景升级为「时间轴/数轴」下拉：正向默认 0..14（15 个刻度），并支持负数刻度（-1..1、-3..3、-10..4、-10..10 及自定义起止），含负数时左端自动加箭头
 - **1.4.1** 修复简图保存写回：来源文件找不到或内容对不上时按最近修改扫描匹配文件；画布卡片/笔记匹配同时容忍转义、换行差异；同图连续编辑不再因旧源过期保存失败；保存后即时重绘
 - **1.4.0** 新增波浪线工具（逐点连线自动生成正弦波浪，可移动端点、删除、改色）
 - **1.3.1** 修复画布（.canvas）文本卡片内简图保存时无法直接写回的问题：支持匹配 JSON 转义后的代码块并写回

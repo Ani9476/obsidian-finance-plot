@@ -391,12 +391,13 @@ function arrowMarkerId(color) {
 }
 
 function defs(extraColors) {
-  const head = (id, fill, size) =>
+  const head = (id, fill, size, orient) =>
     '<marker id="' + id + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="' + size +
-    '" markerHeight="' + size + '" orient="auto"><path d="M 0 1 L 9 5 L 0 9 z" fill="' + fill + '"/></marker>';
+    '" markerHeight="' + size + '" orient="' + (orient || 'auto') + '"><path d="M 0 1 L 9 5 L 0 9 z" fill="' + fill + '"/></marker>';
   let out =
     '<defs>' +
     head('fp-head', 'var(--text-muted)', 7) +
+    head('fp-head-start', 'var(--text-muted)', 7, 'auto-start-reverse') +
     head('fp-head-flow', 'var(--text-normal)', 6.5) +
     head('fp-head-acc', ACCENT, 6.5);
   // 自定义颜色的箭头 marker 按需生成（每色一个）
@@ -778,7 +779,7 @@ function renderCurve(src) {
 
 /* ================= 简图（fplot-sketch）渲染 ================= */
 /* 数据结构（代码块内容为 JSON）：
- *   {"bg":{"k":"axis","q":"4"}|{"k":"timeline","n":5}|null,
+ *   {"bg":{"k":"axis","q":"4"}|{"k":"timeline","a":-3,"b":3}|{"k":"timeline","n":5}|null,
  *    "els":[{"k":"poly","pts":[[x,y],...],"arrow":true,"dash":false},
  *           {"k":"arc","a":[x,y],"b":[x,y],"c":[x,y],"arrow":true,"dash":false},
  *           {"k":"wave","pts":[[x,y],...],"amp":9,"dash":false},
@@ -788,6 +789,7 @@ function renderCurve(src) {
  * s 为可选标注文字（显示在图形右侧），省略则只画图形。
  * color：可选颜色（poly/arc/wave/mark/text 均可带），省略则跟随主题色。
  * wave：波浪线，pts 为点击落点（同连线），相邻两点之间自动生成正弦波；amp 省略按段长自适应。
+ * timeline 的 a..b 为刻度起止（可含负数，如数轴 -3..3，含负数时左端也带箭头）；旧数据 n 等价于 a=0, b=n。
  * axis 的 q（象限布局）：4=四象限(原点居中)、1=一象限(原点左下,默认)、14=一四象限(y轴居左)、
  * 12=一二象限(x轴居底)、23=二三象限(y轴居右,x负向)、34=三四象限(x轴居顶,y负向)。
  * arc：二次贝塞尔弧，a/b 为两端点，c 为控制点（不可见；编辑时按住弧线中段拖动即可改变弯度）。
@@ -914,6 +916,15 @@ function wavePathD(pts, amp) {
   return 'M ' + flat.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L ');
 }
 
+// 时间轴 / 数轴刻度范围：优先 a..b，兼容旧数据 n（等价 0..n）
+function timelineRange(bg) {
+  if (bg && isFinite(bg.a) && isFinite(bg.b) && Number(bg.b) > Number(bg.a)) {
+    return [Number(bg.a), Number(bg.b)];
+  }
+  const n = Math.max(1, Math.min(30, Math.floor((bg && bg.n) || 5)));
+  return [0, n];
+}
+
 function buildSketchSVG(data, opt) {
   const W = 800;
   const H = 480;
@@ -953,14 +964,25 @@ function buildSketchSVG(data, opt) {
     );
     s.push(txt(L.o[0] + L.zero[0], L.o[1] + L.zero[1], '0', { size: 11, fill: 'var(--text-muted)' }));
   } else if (bg && bg.k === 'timeline') {
-    const n = Math.max(1, Math.min(30, Math.floor(bg.n || 5)));
-    s.push('<line x1="60" y1="300" x2="748" y2="300" stroke="var(--text-muted)" stroke-width="1.4" marker-end="url(#fp-head)"/>');
+    const rr = timelineRange(bg);
+    const ta = rr[0];
+    const tb = rr[1];
+    const hasNeg = ta < 0;
+    s.push(
+      '<line x1="' + (hasNeg ? 44 : 60) + '" y1="300" x2="748" y2="300" stroke="var(--text-muted)" stroke-width="1.4"' +
+      (hasNeg ? ' marker-start="url(#fp-head-start)"' : '') + ' marker-end="url(#fp-head)"/>'
+    );
+    // 负数范围（如数轴 -3..3）时左侧也画箭头，刻度按跨度自动取步长
     const x0 = 120;
-    const dx = 600 / n;
-    for (let i = 0; i <= n; i++) {
-      const X = x0 + i * dx;
+    const span = tb - ta;
+    const step = Math.max(1, Math.ceil(span / 20));
+    const first = Math.ceil(ta / step - 1e-9) * step;
+    const count = Math.floor((tb - first) / step + 1e-9);
+    for (let i = 0; i <= count; i++) {
+      const t = first + i * step;
+      const X = x0 + ((t - ta) / span) * 600;
       s.push('<line x1="' + X + '" y1="295" x2="' + X + '" y2="305" stroke="var(--text-muted)" stroke-width="1"/>');
-      s.push(txt(X, 320, String(i), { size: 11.5, fill: 'var(--text-muted)' }));
+      s.push(txt(X, 320, String(Math.round(t * 100) / 100), { size: 11.5, fill: 'var(--text-muted)' }));
     }
   }
 
@@ -1112,6 +1134,14 @@ try {
   /* 测试环境无 obsidian 模块 */
 }
 
+const TIMELINE_PRESETS = [
+  ['0..14', '时间轴 0..14（15 个刻度）'],
+  ['-1..1', '数轴 -1..1'],
+  ['-3..3', '数轴 -3..3'],
+  ['-10..4', '数轴 -10..4（从 -10 起 15 个刻度）'],
+  ['-10..10', '数轴 -10..10'],
+];
+
 const SKETCH_COLORS = [
   ['', '默认色'],
   ['#dc2626', '红色'],
@@ -1253,13 +1283,34 @@ if (obsidian) {
         if (!this.axisSelect.value) return;
         this.setBg({ k: 'axis', q: this.axisSelect.value });
       });
-      this.axisSelect.value = this.data.bg && this.data.bg.k === 'axis' ? this.data.bg.q || '1' : '';
-      this.bgButtons['timeline'] = this.mkBtn(bgBar, '时间轴', () => {
-        new PromptModal(this.app, '时间轴期数（刻度标 0..n）', '5', (v) => {
-          const n = Math.max(1, Math.min(30, parseInt(v, 10) || 5));
-          this.setBg({ k: 'timeline', n: n });
-        }).open();
+      const tlLabel = bgBar.createEl('span', { text: '时间轴/数轴' });
+      tlLabel.className = 'fplot-tb-label';
+      this.timelineSelect = bgBar.createEl('select');
+      this.timelineSelect.className = 'fplot-timeline-select';
+      this.timelineSelect.appendChild(new Option('选择范围', ''));
+      for (const pair of TIMELINE_PRESETS) this.timelineSelect.appendChild(new Option(pair[1], pair[0]));
+      this.timelineSelect.appendChild(new Option('自定义范围…', '__range__'));
+      this.timelineSelect.addEventListener('change', () => {
+        const v = this.timelineSelect.value;
+        if (!v) return;
+        if (v === '__range__') {
+          this.syncBgSelects();
+          new PromptModal(this.app, '时间轴/数轴起止刻度（如 -3..3 或 -10..0）', '-3..3', (s) => {
+            let r;
+            try {
+              r = parseRange(s);
+            } catch (e) {
+              new obsidian.Notice(e.message);
+              return;
+            }
+            this.setBg({ k: 'timeline', a: r[0], b: r[1] });
+          }).open();
+          return;
+        }
+        const parts = v.split('..');
+        this.setBg({ k: 'timeline', a: parseFloat(parts[0]), b: parseFloat(parts[1]) });
       });
+      this.syncBgSelects();
       this.bgButtons['blank'] = this.mkBtn(bgBar, '空白', () => this.setBg(null));
       bgBar.createDiv('fplot-sep');
       this.mkBtn(bgBar, '撤销', () => this.undo());
@@ -1325,14 +1376,28 @@ if (obsidian) {
 
     /* ---- 状态操作 ---- */
 
+    syncBgSelects() {
+      const bg = this.data.bg;
+      if (this.axisSelect) {
+        this.axisSelect.value = bg && bg.k === 'axis' ? bg.q || '1' : '';
+      }
+      if (this.timelineSelect) {
+        if (bg && bg.k === 'timeline') {
+          const r = timelineRange(bg);
+          const key = r[0] + '..' + r[1];
+          this.timelineSelect.value = TIMELINE_PRESETS.some((p) => p[0] === key) ? key : '__range__';
+        } else {
+          this.timelineSelect.value = '';
+        }
+      }
+    }
+
     setBg(bg) {
       this.pushUndo();
       this.data.bg = bg;
       this.chain = [];
       this.arc = null;
-      if (this.axisSelect) {
-        this.axisSelect.value = bg && bg.k === 'axis' ? bg.q || '1' : '';
-      }
+      this.syncBgSelects();
       this.render();
     }
 

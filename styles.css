@@ -33,6 +33,10 @@
   max-width: 130px;
 }
 
+.fplot-timeline-select {
+  max-width: 140px;
+}
+
 .fplot-shape-select {
   max-width: 110px;
 }
