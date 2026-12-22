@@ -1,8 +1,8 @@
 # Finance Plot
 
-Sketch finance diagrams directly inside Obsidian notes and Canvas cards — cash-flow timelines, bond-value curves, and freehand mouse-drawn relationship sketches. Built for memory-friendly diagrams, not precision plotting.
+Finance Plot is a mouse-first diagramming plugin for finance & accounting. Unlike formula-based plot plugins, you don't need to write functions or expressions — just point, click and sketch with your mouse to visualize the underlying logic of financial concepts.
 
-在 Obsidian 笔记与画布（Canvas）中快速绘制**财务示意图**的插件：时间轴现金流、函数曲线，以及无需公式、鼠标点两下就能画的交互式简图。为记忆服务，不为精确制图服务。
+在 Obsidian 笔记与画布（Canvas）中**用鼠标直接画金融/财务简图**的插件：无需写函数式，点两下就能画弧线、波浪线、标注点、箭头与文字，把财务知识的底层逻辑画出来看；时间轴现金流与函数曲线作为补充。为理解服务，不为精确制图服务。
 
 ## Preview
 
