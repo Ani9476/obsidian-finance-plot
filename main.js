@@ -107,6 +107,77 @@ function takeMods(s) {
   return [rest, mods];
 }
 
+/* ================= 简图代码块写回定位 ================= */
+
+const FPLOT_FENCE_RE = /```fplot-sketch[ \t]*\r?\n/g;
+
+function normalizeSketchSrc(s) {
+  return String(s).replace(/\r\n?/g, '\n').trim();
+}
+
+// 在 Markdown 文本（普通笔记原文，或画布节点的 text 字段）中把旧的 fplot-sketch 代码块内容替换为 newSrc；
+// 找不到返回 null。allowSingle=true 时，文本里只有一个 fplot-sketch 块且内容对不上（如旧 src 已过期）也直接替换。
+function replaceSketchInMarkdown(text, oldSrc, newSrc, allowSingle) {
+  const re = /(```fplot-sketch[ \t]*\r?\n)([\s\S]*?)(\r?\n```[ \t]*(?=\r?\n|$))/g;
+  const want = normalizeSketchSrc(oldSrc);
+  let m;
+  let count = 0;
+  let single = null;
+  while ((m = re.exec(text))) {
+    count++;
+    single = m;
+    if (m[2] === oldSrc || normalizeSketchSrc(m[2]) === want) {
+      return text.slice(0, m.index) + m[1] + newSrc + m[3] + text.slice(m.index + m[0].length);
+    }
+  }
+  if (allowSingle && count === 1 && single) {
+    return (
+      text.slice(0, single.index) + single[1] + newSrc + single[3] +
+      text.slice(single.index + single[0].length)
+    );
+  }
+  // 非标准围栏等罕见情况：退回按原文直接替换
+  const i = text.indexOf(oldSrc);
+  if (i >= 0) return text.slice(0, i) + newSrc + text.slice(i + oldSrc.length);
+  return null;
+}
+
+// 在 .canvas 原文中替换包含 fplot-sketch 的文本节点（节点 text 在文件里是 JSON 转义串）；
+// 找不到返回 null。
+function replaceSketchInCanvas(text, oldSrc, newSrc, allowSingle) {
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  const nodes = Array.isArray(j.nodes) ? j.nodes : [];
+  let blockCount = 0;
+  for (const n of nodes) {
+    if (n && typeof n.text === 'string' && n.text.indexOf('fplot-sketch') >= 0) {
+      blockCount += (n.text.match(FPLOT_FENCE_RE) || []).length;
+    }
+  }
+  for (const n of nodes) {
+    if (!n || typeof n.text !== 'string' || n.text.indexOf('fplot-sketch') < 0) continue;
+    let nt = replaceSketchInMarkdown(n.text, oldSrc, newSrc, false);
+    if (nt === null && allowSingle && blockCount === 1) {
+      nt = replaceSketchInMarkdown(n.text, oldSrc, newSrc, true);
+    }
+    if (nt === null || nt === n.text) continue;
+    const oldEnc = JSON.stringify(n.text).slice(1, -1);
+    const newEnc = JSON.stringify(nt).slice(1, -1);
+    const idx = text.indexOf(oldEnc);
+    if (idx >= 0) {
+      return text.slice(0, idx) + newEnc + text.slice(idx + oldEnc.length);
+    }
+    // 非常规转义（如 \uXXXX）时退回整体重写 JSON
+    n.text = nt;
+    return JSON.stringify(j, null, '\t');
+  }
+  return null;
+}
+
 /* ================= 数学表达式解析（Pratt，无 eval） ================= */
 
 const FN1 = {
@@ -315,17 +386,22 @@ function svgOpen(w, h) {
   );
 }
 
-function defs() {
+function arrowMarkerId(color) {
+  return 'fp-head-c-' + String(color).replace(/[^a-zA-Z0-9]/g, '');
+}
+
+function defs(extraColors) {
   const head = (id, fill, size) =>
     '<marker id="' + id + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="' + size +
     '" markerHeight="' + size + '" orient="auto"><path d="M 0 1 L 9 5 L 0 9 z" fill="' + fill + '"/></marker>';
-  return (
+  let out =
     '<defs>' +
     head('fp-head', 'var(--text-muted)', 7) +
     head('fp-head-flow', 'var(--text-normal)', 6.5) +
-    head('fp-head-acc', ACCENT, 6.5) +
-    '</defs>'
-  );
+    head('fp-head-acc', ACCENT, 6.5);
+  // 自定义颜色的箭头 marker 按需生成（每色一个）
+  for (const c of extraColors || []) out += head(arrowMarkerId(c), esc(c), 6.5);
+  return out + '</defs>';
 }
 
 function txt(x, y, s, opts) {
@@ -705,7 +781,13 @@ function renderCurve(src) {
  *   {"bg":{"k":"axis","q":"4"}|{"k":"timeline","n":5}|null,
  *    "els":[{"k":"poly","pts":[[x,y],...],"arrow":true,"dash":false},
  *           {"k":"arc","a":[x,y],"b":[x,y],"c":[x,y],"arrow":true,"dash":false},
+ *           {"k":"wave","pts":[[x,y],...],"amp":9,"dash":false},
+ *           {"k":"mark","x":..,"y":..,"shape":"star","s":"标注","color":"#dc2626"},
  *           {"k":"text","x":..,"y":..,"s":"标注"}]}
+ * mark：实心标注点，shape 取值见 MARK_SHAPES（circle/triangle/invtri/star/diamond/square/hexagon），
+ * s 为可选标注文字（显示在图形右侧），省略则只画图形。
+ * color：可选颜色（poly/arc/wave/mark/text 均可带），省略则跟随主题色。
+ * wave：波浪线，pts 为点击落点（同连线），相邻两点之间自动生成正弦波；amp 省略按段长自适应。
  * axis 的 q（象限布局）：4=四象限(原点居中)、1=一象限(原点左下,默认)、14=一四象限(y轴居左)、
  * 12=一二象限(x轴居底)、23=二三象限(y轴居右,x负向)、34=三四象限(x轴居顶,y负向)。
  * arc：二次贝塞尔弧，a/b 为两端点，c 为控制点（不可见；编辑时按住弧线中段拖动即可改变弯度）。
@@ -739,10 +821,109 @@ function arcSamples(el, n) {
   return out;
 }
 
+// 标注点可选实心图形（下拉菜单 option 文本直接带符号预览）
+const MARK_SHAPES = [
+  ['circle', '● 圆点'],
+  ['triangle', '▲ 三角形'],
+  ['invtri', '▼ 倒三角'],
+  ['star', '★ 五角星'],
+  ['diamond', '◆ 菱形'],
+  ['square', '■ 正方形'],
+  ['hexagon', '⬢ 六边形'],
+];
+
+// 标注点图形：以 (x, y) 为中心的实心形状；color 省略时跟随主题文字色
+function markShapeSVG(shape, x, y, color) {
+  const fill = esc(color || 'var(--text-normal)');
+  const poly = (pts) =>
+    '<polygon points="' + pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ') +
+    '" fill="' + fill + '" stroke="' + fill + '" stroke-width="1" stroke-linejoin="round"/>';
+  if (shape === 'triangle') {
+    return poly([[x, y - 10], [x + 9, y + 7], [x - 9, y + 7]]);
+  }
+  if (shape === 'invtri') {
+    return poly([[x, y + 10], [x + 9, y - 7], [x - 9, y - 7]]);
+  }
+  if (shape === 'star') {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 11 : 4.6;
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      pts.push([x + r * Math.cos(ang), y + r * Math.sin(ang)]);
+    }
+    return poly(pts);
+  }
+  if (shape === 'diamond') {
+    return poly([[x, y - 10], [x + 8, y], [x, y + 10], [x - 8, y]]);
+  }
+  if (shape === 'square') {
+    return (
+      '<rect x="' + (x - 7) + '" y="' + (y - 7) + '" width="14" height="14" rx="1.5" fill="' + fill +
+      '" stroke="' + fill + '" stroke-width="1"/>'
+    );
+  }
+  if (shape === 'hexagon') {
+    const pts = [];
+    for (let i = 0; i < 6; i++) {
+      const ang = -Math.PI / 2 + (i * Math.PI) / 3;
+      pts.push([x + 10 * Math.cos(ang), y + 10 * Math.sin(ang)]);
+    }
+    return poly(pts);
+  }
+  return '<circle cx="' + x + '" cy="' + y + '" r="7.5" fill="' + fill + '"/>';
+}
+
+// 相邻两点之间的正弦波采样（端点恰在 a、b 上，便于与 poly 共用落点逻辑）
+function waveSegPoints(a, b, amp) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.sqrt(dx * dx + dy * dy) || 1;
+  const cycles = Math.max(1, Math.round(len / 28));
+  const n = cycles * 10;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const A = amp != null ? amp : Math.min(9, Math.max(3, len / 8));
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const s = A * Math.sin(t * cycles * Math.PI * 2);
+    out.push([a[0] + dx * t + nx * s, a[1] + dy * t + ny * s]);
+  }
+  return out;
+}
+
+// 波浪线采样点（整条，多段首尾相接）
+function waveSamples(el) {
+  const out = [];
+  const pts = el.pts || [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const seg = waveSegPoints(pts[i], pts[i + 1], el.amp);
+    for (let j = i === 0 ? 0 : 1; j < seg.length; j++) out.push(seg[j]);
+  }
+  return out;
+}
+
+// 波浪线 SVG path
+function wavePathD(pts, amp) {
+  const flat = [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const seg = waveSegPoints(pts[i], pts[i + 1], amp);
+    for (let j = i === 0 ? 0 : 1; j < seg.length; j++) flat.push(seg[j]);
+  }
+  if (!flat.length) return '';
+  return 'M ' + flat.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L ');
+}
+
 function buildSketchSVG(data, opt) {
   const W = 800;
   const H = 480;
-  const s = [svgOpen(W, H), defs()];
+  const usedColors = [];
+  for (const e of data.els || []) {
+    if (e.color && (e.k === 'poly' || e.k === 'arc') && usedColors.indexOf(e.color) < 0) {
+      usedColors.push(e.color);
+    }
+  }
+  const s = [svgOpen(W, H), defs(usedColors)];
 
   // 背景
   const bg = data.bg || null;
@@ -787,26 +968,49 @@ function buildSketchSVG(data, opt) {
   for (const e of data.els || []) {
     if (e.k === 'poly' && Array.isArray(e.pts) && e.pts.length >= 2) {
       const ptsStr = e.pts.map((p) => p[0].toFixed(0) + ',' + p[1].toFixed(0)).join(' ');
+      const col = e.color || 'var(--text-normal)';
       s.push(
-        '<polyline points="' + ptsStr + '" fill="none" stroke="var(--text-normal)" stroke-width="2"' +
+        '<polyline points="' + ptsStr + '" fill="none" stroke="' + esc(col) + '" stroke-width="2"' +
         ' stroke-linejoin="round" stroke-linecap="round"' +
         (e.dash ? ' stroke-dasharray="7 4"' : '') +
-        (e.arrow ? ' marker-end="url(#fp-head-flow)"' : '') + '/>'
+        (e.arrow
+          ? ' marker-end="url(#' + (e.color ? arrowMarkerId(e.color) : 'fp-head-flow') + ')"'
+          : '') + '/>'
       );
       const dotPts = e.arrow ? e.pts.slice(0, -1) : e.pts;
       for (const p of dotPts) {
-        s.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3" fill="var(--text-normal)"/>');
+        s.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3" fill="' + esc(col) + '"/>');
       }
     } else if (e.k === 'arc' && Array.isArray(e.a) && Array.isArray(e.b) && Array.isArray(e.c)) {
+      const col = e.color || 'var(--text-normal)';
       s.push(
-        '<path d="' + arcPath(e) + '" fill="none" stroke="var(--text-normal)" stroke-width="2" stroke-linecap="round"' +
+        '<path d="' + arcPath(e) + '" fill="none" stroke="' + esc(col) + '" stroke-width="2" stroke-linecap="round"' +
         (e.dash ? ' stroke-dasharray="7 4"' : '') +
-        (e.arrow ? ' marker-end="url(#fp-head-flow)"' : '') + '/>'
+        (e.arrow
+          ? ' marker-end="url(#' + (e.color ? arrowMarkerId(e.color) : 'fp-head-flow') + ')"'
+          : '') + '/>'
       );
-      s.push('<circle cx="' + e.a[0] + '" cy="' + e.a[1] + '" r="3" fill="var(--text-normal)"/>');
-      if (!e.arrow) s.push('<circle cx="' + e.b[0] + '" cy="' + e.b[1] + '" r="3" fill="var(--text-normal)"/>');
+      s.push('<circle cx="' + e.a[0] + '" cy="' + e.a[1] + '" r="3" fill="' + esc(col) + '"/>');
+      if (!e.arrow) s.push('<circle cx="' + e.b[0] + '" cy="' + e.b[1] + '" r="3" fill="' + esc(col) + '"/>');
+    } else if (e.k === 'wave' && Array.isArray(e.pts) && e.pts.length >= 2) {
+      const col = e.color || 'var(--text-normal)';
+      const d = wavePathD(e.pts, e.amp);
+      if (d) {
+        s.push(
+          '<path d="' + d + '" fill="none" stroke="' + esc(col) + '" stroke-width="2" stroke-linecap="round"' +
+          (e.dash ? ' stroke-dasharray="7 4"' : '') + '/>'
+        );
+      }
+      for (const p of e.pts) {
+        s.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3" fill="' + esc(col) + '"/>');
+      }
+    } else if (e.k === 'mark' && isFinite(e.x) && isFinite(e.y)) {
+      s.push(markShapeSVG(e.shape || 'circle', e.x, e.y, e.color));
+      if (e.s) {
+        s.push(txt(e.x + 16, e.y + 4.5, e.s, { size: 13, weight: 'bold', anchor: 'start', fill: e.color }));
+      }
     } else if (e.k === 'text' && e.s) {
-      s.push(txt(e.x, e.y, e.s, { size: 13, weight: 'bold' }));
+      s.push(txt(e.x, e.y, e.s, { size: 13, weight: 'bold', fill: e.color }));
     }
   }
 
@@ -814,8 +1018,15 @@ function buildSketchSVG(data, opt) {
   if (opt && opt.chain && opt.chain.length) {
     const chainPts = opt.chain.slice();
     if (opt.mouse) chainPts.push(opt.mouse);
-    const cs = chainPts.map((p) => p[0].toFixed(0) + ',' + p[1].toFixed(0)).join(' ');
-    s.push('<polyline points="' + cs + '" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3"/>');
+    if (opt.chainWave) {
+      const wd = chainPts.length >= 2 ? wavePathD(chainPts, null) : '';
+      if (wd) {
+        s.push('<path d="' + wd + '" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3"/>');
+      }
+    } else {
+      const cs = chainPts.map((p) => p[0].toFixed(0) + ',' + p[1].toFixed(0)).join(' ');
+      s.push('<polyline points="' + cs + '" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3"/>');
+    }
     for (const p of opt.chain) {
       s.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3.5" fill="#2563eb"/>');
     }
@@ -901,24 +1112,41 @@ try {
   /* 测试环境无 obsidian 模块 */
 }
 
+const SKETCH_COLORS = [
+  ['', '默认色'],
+  ['#dc2626', '红色'],
+  ['#2563eb', '蓝色'],
+  ['#059669', '绿色'],
+  ['#7c3aed', '紫色'],
+  ['#ea580c', '橙色'],
+  ['#d97706', '琥珀'],
+  ['#6b7280', '灰色'],
+];
+
 const SKETCH_TOOLS = [
   ['line', '连线'],
   ['arrow', '箭头'],
   ['dash', '虚线'],
+  ['wave', '波浪线'],
   ['arc', '弧线'],
   ['arcDash', '弧虚线'],
+  ['mark', '标注点'],
   ['text', '文字'],
   ['move', '移动'],
+  ['recolor', '改色'],
   ['del', '删除'],
 ];
 const SKETCH_HINTS = {
   line: '连线：每次点击落一个点，自动连成折线；双击 / 右键结束本条',
   arrow: '箭头：操作同连线，结束时最后一段带箭头',
   dash: '虚线：折现/复利辅助线（虚线 + 箭头），操作同连线',
+  wave: '波浪线：操作同连线（每次点击落一个点，双击 / 右键结束）；每段自动画成正弦波浪，常用来示意波动、不确定或省略',
   arc: '弧线：点起点 → 点终点 → 移动鼠标弯出弧度 → 再点一下定型（自动带箭头）；定型后用移动按住弧线中段拖动可继续弯',
   arcDash: '弧虚线：操作同弧线，虚线箭头样式（折现弧常用）',
+  mark: '标注点：先在下拉菜单选实心图形（圆点/三角/五角星/菱形/正方形/六边形等），点击画布放置；弹框可输入标注文字，留空则只放图形',
   text: '文字：点击画布任意位置，输入标注内容',
   move: '移动：按住点或文字拖动；按住弧线中段拖动可弯弧',
+  recolor: '改色：先在工具栏“颜色”下拉选颜色，再点击一条线/弧/标注点/文字即可改色（选“默认色”恢复主题色）',
   del: '删除：点击点或文字移除；点击线段/弧线中部删除整条',
 };
 
@@ -1051,6 +1279,16 @@ if (obsidian) {
         const id = pair[0];
         this.toolButtons[id] = this.mkBtn(toolBar, pair[1], () => this.setTool(id));
       }
+      const shapeLabel = toolBar.createEl('span', { text: '图形' });
+      shapeLabel.className = 'fplot-tb-label';
+      this.shapeSelect = toolBar.createEl('select');
+      this.shapeSelect.className = 'fplot-shape-select';
+      for (const pair of MARK_SHAPES) this.shapeSelect.appendChild(new Option(pair[1], pair[0]));
+      const colorLabel = toolBar.createEl('span', { text: '颜色' });
+      colorLabel.className = 'fplot-tb-label';
+      this.colorSelect = toolBar.createEl('select');
+      this.colorSelect.className = 'fplot-color-select';
+      for (const pair of SKETCH_COLORS) this.colorSelect.appendChild(new Option(pair[1], pair[0]));
 
       // 画布
       const wrap = root.createDiv('fplot-canvas-wrap');
@@ -1073,6 +1311,16 @@ if (obsidian) {
       const b = bar.createEl('button', { text: label });
       b.addEventListener('click', cb);
       return b;
+    }
+
+    getColor() {
+      return this.colorSelect ? this.colorSelect.value : '';
+    }
+
+    withColor(el) {
+      const col = this.getColor();
+      if (col) el.color = col;
+      return el;
     }
 
     /* ---- 状态操作 ---- */
@@ -1131,26 +1379,31 @@ if (obsidian) {
 
     commitArc(a, e, mouse) {
       this.pushUndo();
-      this.data.els.push({
-        k: 'arc',
-        a: [Math.round(a[0]), Math.round(a[1])],
-        b: [Math.round(e[0]), Math.round(e[1])],
-        c: (mouse ? arcControlFromThrough(a, e, mouse) : arcDefaultControl(a, e)).map(Math.round),
-        arrow: true,
-        dash: this.tool === 'arcDash',
-      });
+      this.data.els.push(
+        this.withColor({
+          k: 'arc',
+          a: [Math.round(a[0]), Math.round(a[1])],
+          b: [Math.round(e[0]), Math.round(e[1])],
+          c: (mouse ? arcControlFromThrough(a, e, mouse) : arcDefaultControl(a, e)).map(Math.round),
+          arrow: true,
+          dash: this.tool === 'arcDash',
+        })
+      );
       this.render();
     }
 
     endChain() {
       if (this.chain.length >= 2) {
+        const isWave = this.tool === 'wave';
         this.pushUndo();
-        this.data.els.push({
-          k: 'poly',
-          pts: this.chain.map((p) => [Math.round(p[0]), Math.round(p[1])]),
-          arrow: this.tool === 'arrow' || this.tool === 'dash',
-          dash: this.tool === 'dash',
-        });
+        this.data.els.push(
+          this.withColor({
+            k: isWave ? 'wave' : 'poly',
+            pts: this.chain.map((p) => [Math.round(p[0]), Math.round(p[1])]),
+            arrow: !isWave && (this.tool === 'arrow' || this.tool === 'dash'),
+            dash: this.tool === 'dash',
+          })
+        );
       }
       this.chain = [];
       this.render();
@@ -1177,7 +1430,7 @@ if (obsidian) {
     hitTest(p) {
       let best = null;
       this.data.els.forEach((el, ei) => {
-        if (el.k === 'poly') {
+        if (el.k === 'poly' || el.k === 'wave') {
           el.pts.forEach((pt, pi) => {
             const d = dist2(p, pt);
             if (d < 144 && (!best || d < best.d)) best = { d: d, type: 'pt', ei: ei, pi: pi };
@@ -1192,6 +1445,9 @@ if (obsidian) {
         } else if (el.k === 'text') {
           const d = dist2(p, [el.x, el.y]);
           if (d < 324 && (!best || d < best.d)) best = { d: d, type: 'text', ei: ei };
+        } else if (el.k === 'mark') {
+          const d = dist2(p, [el.x, el.y]);
+          if (d < 256 && (!best || d < best.d)) best = { d: d, type: 'mark', ei: ei };
         }
       });
       return best;
@@ -1218,6 +1474,33 @@ if (obsidian) {
       el.c = arcControlFromThrough(el.a, el.b, through).map(Math.round);
     }
 
+    pickElement(p) {
+      const hit = this.hitTest(p);
+      if (hit) return hit.ei;
+      let best = null;
+      this.data.els.forEach((el, ei) => {
+        if (el.k === 'poly') {
+          for (let i = 0; i + 1 < el.pts.length; i++) {
+            const d = segDist2(p, el.pts[i], el.pts[i + 1]);
+            if (d < 49 && (!best || d < best.d)) best = { d: d, ei: ei };
+          }
+        } else if (el.k === 'wave') {
+          const sm = waveSamples(el);
+          for (let i = 0; i + 1 < sm.length; i++) {
+            const d = segDist2(p, sm[i], sm[i + 1]);
+            if (d < 49 && (!best || d < best.d)) best = { d: d, ei: ei };
+          }
+        } else if (el.k === 'arc') {
+          const sm = arcSamples(el, 24);
+          for (let i = 0; i + 1 < sm.length; i++) {
+            const d = segDist2(p, sm[i], sm[i + 1]);
+            if (d < 49 && (!best || d < best.d)) best = { d: d, ei: ei };
+          }
+        }
+      });
+      return best ? best.ei : null;
+    }
+
     deleteNear(p) {
       let best = this.hitTest(p);
       if (!best) {
@@ -1225,6 +1508,12 @@ if (obsidian) {
           if (el.k === 'poly') {
             for (let i = 0; i + 1 < el.pts.length; i++) {
               const d = segDist2(p, el.pts[i], el.pts[i + 1]);
+              if (d < 49 && (!best || d < best.d)) best = { d: d, type: 'seg', ei: ei };
+            }
+          } else if (el.k === 'wave') {
+            const sm = waveSamples(el);
+            for (let i = 0; i + 1 < sm.length; i++) {
+              const d = segDist2(p, sm[i], sm[i + 1]);
               if (d < 49 && (!best || d < best.d)) best = { d: d, type: 'seg', ei: ei };
             }
           } else if (el.k === 'arc') {
@@ -1260,6 +1549,9 @@ if (obsidian) {
       } else if (d.type === 'text') {
         el.x = q[0];
         el.y = q[1];
+      } else if (d.type === 'mark') {
+        el.x = q[0];
+        el.y = q[1];
       }
     }
 
@@ -1276,17 +1568,43 @@ if (obsidian) {
           this.arc = null;
         }
         this.render();
-      } else if (this.tool === 'line' || this.tool === 'arrow' || this.tool === 'dash') {
+      } else if (this.tool === 'line' || this.tool === 'arrow' || this.tool === 'dash' || this.tool === 'wave') {
         this.chain.push(q);
         this.render();
+      } else if (this.tool === 'mark') {
+        const shape = this.shapeSelect ? this.shapeSelect.value : 'circle';
+        const col = this.getColor();
+        new PromptModal(this.app, '标注文字（留空则只放图形）', '', (v) => {
+          this.pushUndo();
+          const el = { k: 'mark', x: q[0], y: q[1], shape: shape };
+          if (v) el.s = v;
+          if (col) el.color = col;
+          this.data.els.push(el);
+          this.render();
+        }).open();
       } else if (this.tool === 'text') {
+        const col = this.getColor();
         new PromptModal(this.app, '文字标注', '', (v) => {
           if (v) {
             this.pushUndo();
-            this.data.els.push({ k: 'text', x: q[0], y: q[1], s: v });
+            const el = { k: 'text', x: q[0], y: q[1], s: v };
+            if (col) el.color = col;
+            this.data.els.push(el);
             this.render();
           }
         }).open();
+      } else if (this.tool === 'recolor') {
+        const ei = this.pickElement(p);
+        if (ei !== null) {
+          const col = this.getColor();
+          const el = this.data.els[ei];
+          if ((el.color || '') !== col) {
+            this.pushUndo();
+            if (col) el.color = col;
+            else delete el.color;
+            this.render();
+          }
+        }
       } else if (this.tool === 'del') {
         this.deleteNear(p);
       }
@@ -1365,9 +1683,11 @@ if (obsidian) {
     }
 
     render() {
-      const chainTools = this.tool === 'line' || this.tool === 'arrow' || this.tool === 'dash';
+      const chainTools =
+        this.tool === 'line' || this.tool === 'arrow' || this.tool === 'dash' || this.tool === 'wave';
       this.svg.innerHTML = buildSketchSVG(this.data, {
         chain: this.chain,
+        chainWave: this.tool === 'wave',
         mouse: chainTools && this.mouse ? this.snapPt(this.mouse) : null,
         bend:
           this.isArcTool(this.tool) && this.arc
@@ -1379,25 +1699,79 @@ if (obsidian) {
 
   class FinancePlotPlugin extends obsidian.Plugin {
     async saveSketch(oldSrc, newSrc, ctx) {
-      if (oldSrc === newSrc) return;
+      if (oldSrc === newSrc) return true;
       const path = ctx && ctx.sourcePath;
-      const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
-      if (file && file instanceof obsidian.TFile) {
-        const text = await this.app.vault.read(file);
-        if (text.indexOf(oldSrc) >= 0) {
-          await this.app.vault.process(file, (t) => t.replace(oldSrc, newSrc));
-          new obsidian.Notice('简图已保存');
-          return;
+      const primary = path ? this.app.vault.getAbstractFileByPath(path) : null;
+      const isFile = (f) => f && f instanceof obsidian.TFile;
+
+      // 1) 先试来源文件（ctx.sourcePath）
+      if (isFile(primary)) {
+        const isCanvas = primary.extension === 'canvas';
+        let replaced = false;
+        await this.app.vault.process(primary, (t) => {
+          const r = isCanvas
+            ? replaceSketchInCanvas(t, oldSrc, newSrc, true)
+            : replaceSketchInMarkdown(t, oldSrc, newSrc, true);
+          if (r === null) return t;
+          replaced = true;
+          return r;
+        });
+        if (replaced) {
+          new obsidian.Notice(isCanvas ? '简图已保存（画布卡片）' : '简图已保存');
+          return true;
         }
       }
+
+      // 2) 来源文件找不到或内容对不上（比如画布卡片未提供 sourcePath、文件刚变动）：
+      //    按最近修改时间倒序查找能匹配该代码块的文件并写回
+      let files = [];
+      try {
+        files = (this.app.vault.getFiles ? this.app.vault.getFiles() : this.app.vault.getAllLoadedFiles())
+          .filter((f) => isFile(f) && (f.extension === 'md' || f.extension === 'canvas'))
+          .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
+      } catch (e) {
+        files = [];
+      }
+      for (const f of files.slice(0, 60)) {
+        if (isFile(primary) && f.path === primary.path) continue;
+        let txt;
+        try {
+          txt = await this.app.vault.read(f);
+        } catch (e) {
+          continue;
+        }
+        if (txt.indexOf('fplot-sketch') < 0) continue;
+        const isCanvas = f.extension === 'canvas';
+        const probe = isCanvas
+          ? replaceSketchInCanvas(txt, oldSrc, newSrc, false)
+          : replaceSketchInMarkdown(txt, oldSrc, newSrc, false);
+        if (probe === null) continue;
+        let replaced = false;
+        await this.app.vault.process(f, (t) => {
+          const r = isCanvas
+            ? replaceSketchInCanvas(t, oldSrc, newSrc, false)
+            : replaceSketchInMarkdown(t, oldSrc, newSrc, false);
+          if (r === null) return t;
+          replaced = true;
+          return r;
+        });
+        if (replaced) {
+          new obsidian.Notice('简图已保存（' + f.path + '）');
+          return true;
+        }
+      }
+
+      // 3) 仍找不到：复制到剪贴板兜底
       try {
         await navigator.clipboard.writeText(newSrc);
         new obsidian.Notice(
-          '当前视图无法直接写回（如画布卡片预览态），新数据已复制到剪贴板；请进入该卡片编辑模式，替换 fplot-sketch 代码块中的 JSON'
+          '未找到原来的 fplot-sketch 代码块（来源: ' + (path || '无') +
+          '），无法直接写回；新数据已复制到剪贴板，请手动替换代码块中的 JSON'
         );
       } catch (e) {
         new obsidian.Notice('保存失败: ' + e.message);
       }
+      return false;
     }
 
     onload() {
@@ -1411,27 +1785,44 @@ if (obsidian) {
       this.registerMarkdownCodeBlockProcessor('fplot-timeline', safe('fplot-timeline', renderTimeline));
       this.registerMarkdownCodeBlockProcessor('fplot-curve', safe('fplot-curve', renderCurve));
       this.registerMarkdownCodeBlockProcessor('fplot-sketch', (src, el, ctx) => {
-        let svgHtml;
-        try {
-          svgHtml = renderSketch(src);
-        } catch (e) {
-          renderErrorBox(el, 'fplot-sketch 渲染失败: ' + e.message + '\n\n' + src);
-          return;
-        }
-        el.innerHTML = svgHtml;
-        const svg = el.querySelector('svg');
-        if (svg) {
+        // 同一张图上多次编辑时，以最近一次成功保存的内容作为当前旧源，避免 DOM 未重建导致 oldSrc 过期
+        let liveSrc = src;
+        const bindClick = () => {
+          const svg = el.querySelector('svg');
+          if (!svg) return;
           svg.style.cursor = 'pointer';
           svg.addEventListener('click', () => {
             let data;
             try {
-              data = JSON.parse(src);
+              data = JSON.parse(liveSrc);
             } catch (e) {
               data = { bg: { k: 'axis' }, els: [] };
             }
-            new SketchEditModal(this, data, ctx, (json, ctx2) => this.saveSketch(src, json, ctx2)).open();
+            new SketchEditModal(this, data, ctx, (json, ctx2) => {
+              const prev = liveSrc;
+              liveSrc = json;
+              this.saveSketch(prev, json, ctx2).then((ok) => {
+                if (ok) {
+                  try {
+                    el.innerHTML = renderSketch(liveSrc);
+                    bindClick();
+                  } catch (e) {
+                    /* 渲染失败时保留旧图 */
+                  }
+                } else {
+                  liveSrc = prev;
+                }
+              });
+            }).open();
           });
+        };
+        try {
+          el.innerHTML = renderSketch(src);
+        } catch (e) {
+          renderErrorBox(el, 'fplot-sketch 渲染失败: ' + e.message + '\n\n' + src);
+          return;
         }
+        bindClick();
       });
       this.addCommand({
         id: 'draw-sketch',
@@ -1455,7 +1846,7 @@ if (obsidian) {
     }
   }
   module.exports = FinancePlotPlugin;
-  module.exports.__internals = { parseExpr, renderTimeline, renderCurve, renderSketch, buildSketchSVG, arcControlFromThrough, arcDefaultControl };
+  module.exports.__internals = { parseExpr, renderTimeline, renderCurve, renderSketch, buildSketchSVG, arcControlFromThrough, arcDefaultControl, replaceSketchInMarkdown, replaceSketchInCanvas, normalizeSketchSrc };
 } else {
-  module.exports = { __internals: { parseExpr, renderTimeline, renderCurve, renderSketch, buildSketchSVG, arcControlFromThrough, arcDefaultControl } };
+  module.exports = { __internals: { parseExpr, renderTimeline, renderCurve, renderSketch, buildSketchSVG, arcControlFromThrough, arcDefaultControl, replaceSketchInMarkdown, replaceSketchInCanvas, normalizeSketchSrc } };
 }

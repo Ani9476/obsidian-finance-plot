@@ -33,6 +33,14 @@
   max-width: 130px;
 }
 
+.fplot-shape-select {
+  max-width: 110px;
+}
+
+.fplot-color-select {
+  max-width: 100px;
+}
+
 .fplot-canvas-wrap {
   aspect-ratio: 800 / 480;
   border: 1px solid var(--background-modifier-border);
