@@ -1,16 +1,90 @@
 # Finance Plot
 
+Sketch finance diagrams directly inside Obsidian notes and Canvas cards — cash-flow timelines, bond-value curves, and freehand mouse-drawn relationship sketches. Built for memory-friendly diagrams, not precision plotting.
+
 在 Obsidian 笔记与画布（Canvas）中快速绘制**财务示意图**的插件：时间轴现金流、函数曲线，以及无需公式、鼠标点两下就能画的交互式简图。为记忆服务，不为精确制图服务。
 
-Finance Plot helps you sketch finance diagrams — cash-flow timelines, bond-value curves, and freehand relationship sketches — directly inside Obsidian notes and Canvas cards. Built for memory-friendly diagrams, not precision plotting.
+## Preview
 
-## 示例：资本市场线（CML）
+![Capital Market Line example drawn with fplot-sketch](assets/cml-example.svg)
 
-![资本市场线示例（fplot-sketch 绘制）](assets/cml-example.svg)
+*A Capital Market Line (CML) diagram drawn entirely with an `fplot-sketch` block inside a Canvas text card: axes, efficient-set arcs, a wavy line, solid marker shapes, colored arrows and labels. Full source in [examples/cml.md](examples/cml.md).*
 
-*上图完全由 `fplot-sketch` 在画布文本卡片中绘制：坐标轴与有效集弧线、波浪线、星形/圆形标注点、彩色箭头虚线与文字标注，源码见 [examples/cml.md](examples/cml.md)。*
+## Installation
 
-## 功能
+### Obsidian Community plugins
+
+1. Open **Settings → Community plugins → Browse**.
+2. Search for **Finance Plot** and click **Install**.
+3. Enable the plugin.
+
+### BRAT
+
+Install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin, run **BRAT: Add a beta plugin for testing**, and enter `Ani9476/obsidian-finance-plot`.
+
+### Manual installation
+
+Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/Ani9476/obsidian-finance-plot/releases), put them into `<vault>/.obsidian/plugins/finance-plot/`, then enable **Finance Plot** under Settings → Community plugins.
+
+Requirements: Obsidian 0.15.0 or newer. Works on desktop and mobile.
+
+## Usage
+
+### 1. Interactive sketch — `fplot-sketch`
+
+Run **Finance Plot: Draw finance sketch** from the command palette, or click any rendered sketch to open the editor again.
+
+- Background: axes (six quadrant layouts) · timeline (0..n ticks) · blank
+- Tools: line · arrow · dashed line · wavy line · arc · dashed arc · marker · text · move · recolor · delete
+- Marker: pick a solid shape from the toolbar dropdown (dot, triangle, inverted triangle, star, diamond, square, hexagon), click the canvas to place it, and optionally type a label
+- Color: choose red / blue / green / purple / orange / amber / gray from the color dropdown; new lines, arcs, wavy lines, markers and text use it, and the **recolor** tool changes existing elements on click
+- Wavy line: click points like the line tool (double-click or right-click to finish); every segment becomes a sine wave — handy for volatility, uncertainty or omission
+- Arc: click start → click end → move the mouse to bend → click to finalize; drag the middle of the arc with the Move tool to re-bend it later
+- 5px snapping, double-click / right-click to end a line, undo supported
+- The drawing is stored as JSON in a `fplot-sketch` code block and rendered as SVG; click the picture to edit it again
+
+~~~markdown
+```fplot-sketch
+{"bg":{"k":"axis","q":"1"},"els":[{"k":"poly","pts":[[100,200],[300,200]],"arrow":true},{"k":"mark","x":300,"y":200,"shape":"star","s":"M","color":"#dc2626"}]}
+```
+~~~
+
+### 2. Cash-flow timeline — `fplot-timeline`
+
+Describe cash flows in a code block to render an arrow timeline (inflows up, outflows down, dashed discounting arcs):
+
+~~~markdown
+```fplot-timeline
+title: PV of an annuity (i=5%, 5 periods, 100 each)
+axis: 0..5
+point: 0 "PV = ?"
+flow: 1 -100
+flow: 5 -1100
+discount: 5 -> 0 "×(1+5%)⁻⁵"
+```
+~~~
+
+### 3. Function curve — `fplot-curve`
+
+Plot formulas with multiple curves, horizontal reference lines and marked points:
+
+~~~markdown
+```fplot-curve
+title: Bond value vs. remaining maturity (premium bond)
+x: 0..10
+f(t) = 1000*1.05^(-t) + 60*(1-1.05^(-t))/0.05 ["V(t)"]
+hline: 1000 ["Face value"]
+mark: t = 3
+```
+~~~
+
+Expressions support `+ - * / ^`, implicit multiplication (`2t`), `exp/ln/log/sqrt/abs/sin/cos/tan/min/max/pow`, and constants `pi/e`. It uses a small built-in interpreter — no `eval`.
+
+### Using in Canvas
+
+All three ways work: paste a code block directly into a Canvas text card (rendered inside the card); embed a note that contains the code block as a Canvas card; or click a rendered sketch's image to edit it. Saving from a Canvas text card writes the JSON straight back into the `.canvas` file.
+
+## 功能（中文）
 
 ### 1. 交互式简图 `fplot-sketch`（主打）
 
@@ -29,7 +103,7 @@ Finance Plot helps you sketch finance diagrams — cash-flow timelines, bond-val
 
 代码块描述现金流，自动渲染成带箭头的时间轴（流入向上、流出向下、折现虚线弧）：
 
-~~~
+~~~markdown
 ```fplot-timeline
 title: 年金现值（i=5%，5期，每期末100）
 axis: 0..5
@@ -44,7 +118,7 @@ discount: 5 -> 0 "×(1+5%)⁻⁵"
 
 写公式画坐标曲线，支持多条曲线、水平参考线、打点标注：
 
-~~~
+~~~markdown
 ```fplot-curve
 title: 债券价值 vs 剩余到期时间（溢价债券）
 x: 0..10
@@ -54,17 +128,9 @@ mark: t = 3
 ```
 ~~~
 
-表达式支持 `+ - * / ^`、隐式乘法（`2t`）、`exp/ln/log/sqrt/abs/min/max/pow`、常量 `pi/e`。纯解释器求值，不使用 eval。
-
-## 在画布中使用
+### 在画布中使用
 
 三种方式均可：画布文本卡直接粘贴代码块（渲染在卡片内）；把含代码块的笔记以卡片嵌入画布；嵌入的简图点击图片即可打开绘制器修改。
-
-## 安装
-
-- **社区插件市场**：审核通过后直接搜索 Finance Plot
-- **BRAT**：安装 BRAT 插件 → Add Beta Plugin → 输入本仓库地址
-- **手动**：下载 Release 中的 `main.js`、`manifest.json`、`styles.css`，放入 `<vault>/.obsidian/plugins/finance-plot/` 后在设置中启用
 
 ## 更新日志
 
