@@ -374,12 +374,11 @@ function parseExpr(src) {
 
 /* ================= SVG 基元 ================= */
 
-function svgOpen(w, h) {
+function svgOpen(w, h, viewBox) {
+  const vb = viewBox ? viewBox.join(' ') : '0 0 ' + w + ' ' + h;
   return (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' +
-    w +
-    ' ' +
-    h +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' +
+    vb +
     '" width="100%" style="max-width:' +
     w +
     'px;display:block;margin:0 auto" role="img" font-family="var(--font-text)" class="fplot-svg">'
@@ -784,7 +783,13 @@ function renderCurve(src) {
  *           {"k":"arc","a":[x,y],"b":[x,y],"c":[x,y],"arrow":true,"dash":false},
  *           {"k":"wave","pts":[[x,y],...],"amp":9,"dash":false},
  *           {"k":"mark","x":..,"y":..,"shape":"star","s":"标注","color":"#dc2626"},
- *           {"k":"text","x":..,"y":..,"s":"标注"}]}
+ *           {"k":"text","x":..,"y":..,"s":"标注"},
+ *           {"k":"box","x":..,"y":..,"w":120,"h":56,"id":"b1","shape":"rect","s":"主体名","color":"#2563eb"},
+ *           {"k":"hl","pts":[[x,y],...],"w":16,"color":"#facc15"},
+ *           {"k":"link","a":[x,y],"b":[x,y],"fromId":"b1","toId":"b2","s":"关系标注","color":"#dc2626"}]}
+ * box：主体框（透明底、彩色边框、框内可写多行文字），shape 取值见 BOX_SHAPES；编辑态右下角可拖动缩放手柄改 w/h。
+ * link：主体之间的箭头（直线 + 箭头 + 可选关系标注）；有 fromId/toId 时端点实时吸附到对应主体框边界。
+ * hl：荧光笔涂抹轨迹，半透明宽线（默认荧光黄 #facc15，stroke-opacity 0.28），垫在文字与线条下方。
  * mark：实心标注点，shape 取值见 MARK_SHAPES（circle/triangle/invtri/star/diamond/square/hexagon），
  * s 为可选标注文字（显示在图形右侧），省略则只画图形。
  * color：可选颜色（poly/arc/wave/mark/text 均可带），省略则跟随主题色。
@@ -821,6 +826,291 @@ function arcSamples(el, n) {
     ]);
   }
   return out;
+}
+
+// 估算文本宽度（中文按 1 个字宽，西文按 0.55）
+function textWidth(s, size) {
+  let w = 0;
+  for (const ch of String(s || '')) w += ch.charCodeAt(0) > 0x2e80 ? size : size * 0.55;
+  return w;
+}
+
+// 计算简图内容包围盒，用于裁掉多余空白（时间轴背景尤其明显）
+function sketchBounds(data) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  const add = (x, y) => {
+    if (!isFinite(x) || !isFinite(y)) return;
+    if (x < x0) x0 = x;
+    if (y < y0) y0 = y;
+    if (x > x1) x1 = x;
+    if (y > y1) y1 = y;
+  };
+  const bg = data.bg || null;
+  const isTimeline = bg && bg.k === 'timeline';
+  const isAxis = bg && bg.k === 'axis';
+  if (isTimeline) {
+    // 轴线 + 刻度标签的窄带
+    const rr = timelineRange(bg);
+    const hasNeg = rr[0] < 0;
+    add(hasNeg ? 44 : 60, 288);
+    add(748, 330);
+  }
+  for (const e of data.els || []) {
+    if (e.k === 'poly' || e.k === 'wave') {
+      for (const p of e.pts || []) add(p[0], p[1]);
+    } else if (e.k === 'arc') {
+      add(e.a[0], e.a[1]);
+      add(e.b[0], e.b[1]);
+      add(e.c[0], e.c[1]);
+    } else if (e.k === 'mark') {
+      add(e.x - 13, e.y - 13);
+      add(e.x + 13, e.y + 13);
+      if (e.s) add(e.x + 16 + textWidth(e.s, 13), e.y + 6);
+    } else if (e.k === 'text' && e.s) {
+      const size = 13;
+      const lines = String(e.s).split(/\r?\n/);
+      let w = 0;
+      for (const ln of lines) w = Math.max(w, textWidth(ln, size));
+      add(e.x - w / 2, e.y - size);
+      add(e.x + w / 2, e.y + (lines.length - 1) * (size + 4) + size * 0.4);
+    } else if (e.k === 'box') {
+      add(e.x, e.y);
+      add(e.x + (e.w || 120), e.y + (e.h || 56));
+    } else if (e.k === 'link') {
+      const ends = resolveLinkEnds(data.els, e);
+      add(ends.a[0], ends.a[1]);
+      add(ends.b[0], ends.b[1]);
+      if (e.s) {
+        const mx = (ends.a[0] + ends.b[0]) / 2;
+        const my = (ends.a[1] + ends.b[1]) / 2 - 7;
+        const w = textWidth(e.s, 12);
+        add(mx - w / 2, my - 12);
+        add(mx + w / 2, my + 4);
+      }
+    } else if (e.k === 'hl') {
+      const hw = (e.w || 16) / 2;
+      for (const p of e.pts || []) {
+        add(p[0] - hw, p[1] - hw);
+        add(p[0] + hw, p[1] + hw);
+      }
+    }
+  }
+  if (!isFinite(x0)) return null;
+  if (isAxis) {
+    // 坐标轴背景本身构成画框：保留整幅，避免裁掉坐标轴
+    return { x0: 0, y0: 0, x1: 800, y1: 480, full: true };
+  }
+  return { x0, y0, x1, y1, full: false };
+}
+
+// 主体框（经济活动主体）可选外形
+const BOX_SHAPES = [
+  ['rect', '▭ 方框'],
+  ['round', '▢ 圆角框'],
+  ['ellipse', '◯ 椭圆'],
+  ['cylinder', '⬭ 圆柱（银行/机构）'],
+  ['diamond', '◇ 菱形'],
+  ['parallel', '▱ 平行四边形'],
+];
+
+// 主体框：透明底、彩色边框、框内可写字
+function boxSVG(el) {
+  const col = esc(el.color || 'var(--text-normal)');
+  const x = el.x;
+  const y = el.y;
+  const w = el.w || 120;
+  const h = el.h || 56;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const sw = el.sw || 2;
+  let shape = '';
+  if (el.shape === 'ellipse') {
+    shape =
+      '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + w / 2 + '" ry="' + h / 2 +
+      '" fill="none" stroke="' + col + '" stroke-width="' + sw + '"/>';
+  } else if (el.shape === 'cylinder') {
+    const rx = w / 2;
+    const ry = Math.min(14, h / 4);
+    shape =
+      '<path d="M ' + (cx - rx) + ' ' + (y + ry) +
+      ' A ' + rx + ' ' + ry + ' 0 0 1 ' + (cx + rx) + ' ' + (y + ry) +
+      ' L ' + (cx + rx) + ' ' + (y + h - ry) +
+      ' A ' + rx + ' ' + ry + ' 0 0 1 ' + (cx - rx) + ' ' + (y + h - ry) + ' Z" fill="none" stroke="' + col +
+      '" stroke-width="' + sw + '"/>' +
+      '<path d="M ' + (cx - rx) + ' ' + (y + ry) +
+      ' A ' + rx + ' ' + ry + ' 0 0 0 ' + (cx + rx) + ' ' + (y + ry) + '" fill="none" stroke="' + col +
+      '" stroke-width="' + sw + '"/>';
+  } else if (el.shape === 'diamond') {
+    shape =
+      '<polygon points="' + cx + ',' + y + ' ' + (x + w) + ',' + cy + ' ' + cx + ',' + (y + h) + ' ' + x + ',' + cy +
+      '" fill="none" stroke="' + col + '" stroke-width="' + sw + '" stroke-linejoin="round"/>';
+  } else if (el.shape === 'parallel') {
+    const sk = Math.min(18, w / 4);
+    shape =
+      '<polygon points="' + (x + sk) + ',' + y + ' ' + (x + w) + ',' + y + ' ' + (x + w - sk) + ',' + (y + h) +
+      ' ' + x + ',' + (y + h) + '" fill="none" stroke="' + col + '" stroke-width="' + sw + '" stroke-linejoin="round"/>';
+  } else {
+    const rx = el.shape === 'round' ? Math.min(h / 2, 14) : 0;
+    shape =
+      '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + rx +
+      '" fill="none" stroke="' + col + '" stroke-width="' + sw + '"/>';
+  }
+  let out = shape;
+  if (el.s) {
+    const lines = String(el.s).split(/\r?\n/);
+    const size = el.fs || 13;
+    const lh = size + 4;
+    const startY = cy - ((lines.length - 1) * lh) / 2 + size * 0.36;
+    lines.forEach((ln, i) => {
+      out +=
+        '<text x="' + cx + '" y="' + (startY + i * lh) + '" font-size="' + size +
+        '" text-anchor="middle" fill="' + col + '">' + esc(ln) + '</text>';
+    });
+  }
+  return out;
+}
+
+// 从主体框中心朝 toward 方向，求与框边界的交点（让箭头连线止于框边、不穿进框内）
+function boxBorderPoint(box, toward) {
+  const w = box.w || 120;
+  const h = box.h || 56;
+  const cx = box.x + w / 2;
+  const cy = box.y + h / 2;
+  const dx = toward[0] - cx;
+  const dy = toward[1] - cy;
+  if (!dx && !dy) return [cx, cy];
+  const hw = w / 2;
+  const hh = h / 2;
+  let t;
+  if (box.shape === 'ellipse') {
+    t = 1 / Math.sqrt((dx * dx) / (hw * hw) + (dy * dy) / (hh * hh));
+  } else {
+    const tx = dx ? hw / Math.abs(dx) : Infinity;
+    const ty = dy ? hh / Math.abs(dy) : Infinity;
+    t = Math.min(tx, ty);
+  }
+  return [Math.round(cx + dx * t), Math.round(cy + dy * t)];
+}
+
+function findBoxAt(els, p) {
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    if (el.k !== 'box') continue;
+    const w = el.w || 120;
+    const h = el.h || 56;
+    if (p[0] >= el.x && p[0] <= el.x + w && p[1] >= el.y && p[1] <= el.y + h) return el;
+  }
+  return null;
+}
+
+// 命中标注点（便于点击已有标注点修改）
+function findMarkAt(els, p) {
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    if (el.k !== 'mark') continue;
+    if (dist2(p, [el.x, el.y]) < 324) return el;
+  }
+  return null;
+}
+
+// 命中「文字」元素（按多行实际占位判断，方便点击编辑）
+function findTextAt(els, p) {
+  const size = 13;
+  const lh = size + 4;
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    if (el.k !== 'text' || !el.s) continue;
+    const lines = String(el.s).split(/\r?\n/);
+    let w = 0;
+    for (const ln of lines) w = Math.max(w, textWidth(ln, size));
+    const x0 = el.x - w / 2 - 4;
+    const x1 = el.x + w / 2 + 4;
+    const y0 = el.y - size - 2;
+    const y1 = el.y + (lines.length - 1) * lh + size * 0.6 + 2;
+    if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) return el;
+  }
+  return null;
+}
+
+// 荧光笔：半透明宽线（柔和、不遮挡下层文字），默认荧光黄
+function hlSVG(el) {
+  const col = esc(el.color || '#facc15');
+  const w = el.w || 16;
+  const pts = el.pts || [];
+  if (!pts.length) return '';
+  if (pts.length === 1) {
+    return '<circle cx="' + pts[0][0] + '" cy="' + pts[0][1] + '" r="' + w / 2 +
+      '" fill="' + col + '" fill-opacity="0.28"/>';
+  }
+  const ps = pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+  return (
+    '<polyline points="' + ps + '" fill="none" stroke="' + col + '" stroke-width="' + w +
+    '" stroke-opacity="0.28" stroke-linecap="round" stroke-linejoin="round"/>'
+  );
+}
+
+// 主体之间的箭头：直线 + 箭头 + 可选标注
+function linkSVG(el, els) {
+  const col = esc(el.color || 'var(--text-normal)');
+  const ends = els ? resolveLinkEnds(els, el) : { a: el.a, b: el.b };
+  const a = ends.a;
+  const b = ends.b;
+  if (!Array.isArray(a) || !Array.isArray(b)) return '';
+  const marker = el.color ? arrowMarkerId(el.color) : 'fp-head-flow';
+  let out =
+    '<line x1="' + a[0] + '" y1="' + a[1] + '" x2="' + b[0] + '" y2="' + b[1] +
+    '" stroke="' + col + '" stroke-width="' + (el.sw || 2) + '" stroke-linecap="round"' +
+    (el.dash ? ' stroke-dasharray="7 4"' : '') +
+    ' marker-end="url(#' + marker + ')"/>';
+  if (el.s) {
+    // 标注文字放在箭头中点上方，并加白底衬避免与线重叠看不清
+    const mx = (a[0] + b[0]) / 2;
+    const my = (a[1] + b[1]) / 2 - 8;
+    const w = textWidth(el.s, 12);
+    out +=
+      '<rect x="' + (mx - w / 2 - 3) + '" y="' + (my - 12) + '" width="' + (w + 6) + '" height="16" rx="3" ' +
+      'fill="var(--background-primary)" opacity="0.85"/>';
+    out += txt(mx, my, el.s, { size: 12, fill: el.color, anchor: 'middle' });
+  }
+  return out;
+}
+
+// 给主体框生成递增 id（b1, b2…）
+function newBoxId(els) {
+  let mx = 0;
+  for (const e of els || []) {
+    if (e.k === 'box' && typeof e.id === 'string') {
+      const m = /^b(\d+)$/.exec(e.id);
+      if (m) mx = Math.max(mx, parseInt(m[1], 10));
+    }
+  }
+  return 'b' + (mx + 1);
+}
+
+// 解析关系箭头的两端：若连接了主体框（fromId/toId），实时吸附到框边，框移动时箭头自动跟随
+function resolveLinkEnds(els, e) {
+  let a = e.a;
+  let b = e.b;
+  let fromBox = null;
+  let toBox = null;
+  for (const el of els || []) {
+    if (el.k !== 'box') continue;
+    if (e.fromId && el.id === e.fromId) fromBox = el;
+    if (e.toId && el.id === e.toId) toBox = el;
+  }
+  const center = (bx) => [bx.x + (bx.w || 120) / 2, bx.y + (bx.h || 56) / 2];
+  if (fromBox) {
+    const toward = toBox ? center(toBox) : b;
+    a = boxBorderPoint(fromBox, toward);
+  }
+  if (toBox) {
+    const toward = fromBox ? center(fromBox) : a;
+    b = boxBorderPoint(toBox, toward);
+  }
+  return { a: a, b: b };
 }
 
 // 标注点可选实心图形（下拉菜单 option 文本直接带符号预览）
@@ -925,16 +1215,33 @@ function timelineRange(bg) {
   return [0, n];
 }
 
-function buildSketchSVG(data, opt) {
+function buildSketchSVG(data, opt, editing) {
   const W = 800;
   const H = 480;
   const usedColors = [];
   for (const e of data.els || []) {
-    if (e.color && (e.k === 'poly' || e.k === 'arc') && usedColors.indexOf(e.color) < 0) {
+    if (e.color && (e.k === 'poly' || e.k === 'arc' || e.k === 'link') && usedColors.indexOf(e.color) < 0) {
       usedColors.push(e.color);
     }
   }
-  const s = [svgOpen(W, H), defs(usedColors)];
+  // 输出时按内容裁剪画幅，避免卡片里出现大片空白
+  const bounds = editing ? null : sketchBounds(data);
+  let viewBox = null;
+  let outW = W;
+  let outH = H;
+  if (bounds && !bounds.full) {
+    const pad = 14;
+    const nx0 = Math.max(0, bounds.x0 - pad);
+    const ny0 = Math.max(0, bounds.y0 - pad);
+    const nx1 = Math.min(W, bounds.x1 + pad);
+    const ny1 = Math.min(H, bounds.y1 + pad);
+    if (nx1 - nx0 > 20 && ny1 - ny0 > 20) {
+      viewBox = [nx0, ny0, nx1 - nx0, ny1 - ny0];
+      outW = Math.round(nx1 - nx0);
+      outH = Math.round(ny1 - ny0);
+    }
+  }
+  const s = [svgOpen(outW, outH, viewBox), defs(usedColors)];
 
   // 背景
   const bg = data.bg || null;
@@ -986,8 +1293,14 @@ function buildSketchSVG(data, opt) {
     }
   }
 
+  // 荧光笔先画（垫在文字/线下面，半透明不遮字）
+  for (const e of data.els || []) {
+    if (e.k === 'hl') s.push(hlSVG(e));
+  }
+
   // 元素
   for (const e of data.els || []) {
+    if (e.k === 'hl') continue;
     if (e.k === 'poly' && Array.isArray(e.pts) && e.pts.length >= 2) {
       const ptsStr = e.pts.map((p) => p[0].toFixed(0) + ',' + p[1].toFixed(0)).join(' ');
       const col = e.color || 'var(--text-normal)';
@@ -1032,7 +1345,25 @@ function buildSketchSVG(data, opt) {
         s.push(txt(e.x + 16, e.y + 4.5, e.s, { size: 13, weight: 'bold', anchor: 'start', fill: e.color }));
       }
     } else if (e.k === 'text' && e.s) {
-      s.push(txt(e.x, e.y, e.s, { size: 13, weight: 'bold', fill: e.color }));
+      const lines = String(e.s).split(/\r?\n/);
+      const size = 13;
+      const lh = size + 4;
+      lines.forEach((ln, i) => {
+        s.push(txt(e.x, e.y + i * lh, ln, { size: size, weight: 'bold', fill: e.color }));
+      });
+    } else if (e.k === 'box') {
+      s.push(boxSVG(e));
+      // 编辑态：右下角画缩放手柄，拖动可手动拉大/拉小
+      if (editing) {
+        const hx = e.x + (e.w || 120);
+        const hy = e.y + (e.h || 56);
+        s.push(
+          '<rect class="fplot-box-handle" x="' + (hx - 5) + '" y="' + (hy - 5) + '" width="10" height="10" rx="2" ' +
+          'fill="#1e3a5f" stroke="#ffffff" stroke-width="1.5"/>'
+        );
+      }
+    } else if (e.k === 'link') {
+      s.push(linkSVG(e, data.els));
     }
   }
 
@@ -1052,6 +1383,22 @@ function buildSketchSVG(data, opt) {
     for (const p of opt.chain) {
       s.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3.5" fill="#2563eb"/>');
     }
+  }
+
+  // 编辑态：荧光笔正在涂的预览（半透明宽线）
+  if (opt && opt.hl && opt.hl.pts && opt.hl.pts.length) {
+    s.push(hlSVG({ k: 'hl', pts: opt.hl.pts, w: 16, color: opt.hl.color || '' }));
+  }
+
+  // 编辑态：主体箭头预览（已点起点，等待终点）
+  if (opt && opt.linkPreview) {
+    const A = opt.linkPreview.a;
+    const B = opt.linkPreview.b;
+    s.push(
+      '<line x1="' + A[0] + '" y1="' + A[1] + '" x2="' + B[0] + '" y2="' + B[1] +
+      '" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3"/>'
+    );
+    s.push('<circle cx="' + A[0] + '" cy="' + A[1] + '" r="3.5" fill="#2563eb"/>');
   }
 
   // 编辑态：正在弯的一条弧（点完两端后，弧线实时经过鼠标位置）
@@ -1134,14 +1481,6 @@ try {
   /* 测试环境无 obsidian 模块 */
 }
 
-const TIMELINE_PRESETS = [
-  ['0..14', '时间轴 0..14（15 个刻度）'],
-  ['-1..1', '数轴 -1..1'],
-  ['-3..3', '数轴 -3..3'],
-  ['-10..4', '数轴 -10..4（从 -10 起 15 个刻度）'],
-  ['-10..10', '数轴 -10..10'],
-];
-
 const SKETCH_COLORS = [
   ['', '默认色'],
   ['#dc2626', '红色'],
@@ -1160,8 +1499,11 @@ const SKETCH_TOOLS = [
   ['wave', '波浪线'],
   ['arc', '弧线'],
   ['arcDash', '弧虚线'],
+  ['hl', '荧光笔'],
   ['mark', '标注点'],
   ['text', '文字'],
+  ['box', '主体框'],
+  ['link', '主体箭头'],
   ['move', '移动'],
   ['recolor', '改色'],
   ['del', '删除'],
@@ -1173,9 +1515,12 @@ const SKETCH_HINTS = {
   wave: '波浪线：操作同连线（每次点击落一个点，双击 / 右键结束）；每段自动画成正弦波浪，常用来示意波动、不确定或省略',
   arc: '弧线：点起点 → 点终点 → 移动鼠标弯出弧度 → 再点一下定型（自动带箭头）；定型后用移动按住弧线中段拖动可继续弯',
   arcDash: '弧虚线：操作同弧线，虚线箭头样式（折现弧常用）',
-  mark: '标注点：先在下拉菜单选实心图形（圆点/三角/五角星/菱形/正方形/六边形等），点击画布放置；弹框可输入标注文字，留空则只放图形',
-  text: '文字：点击画布任意位置，输入标注内容',
-  move: '移动：按住点或文字拖动；按住弧线中段拖动可弯弧',
+  hl: '荧光笔：按住鼠标拖动，在画布上涂出一片半透明浅色（不影响下层文字）；颜色跟工具栏「颜色」走，默认色时为荧光黄',
+  mark: '标注点：点击画布弹出小窗，选图形（圆点/三角/五角星/菱形等）并填标注文字（留空只放图形）；点击已有标注点可修改图形与文字',
+  text: '文字：点击画布输入文字（可多行，回车换行，Ctrl+Enter 确定）；点击已有文字可编辑',
+  box: '主体框：点击画布弹出小窗，选框形（方框/圆角/椭圆/圆柱/菱形/平行四边形）并填主体名称（可多行，Ctrl+Enter 确定）；点击已有主体框可修改文字与框形',
+  link: '主体箭头：依次点击两个主体框，画出指向关系箭头；弹框可填写箭头上的关系标注（如“转让500W”“提供担保”）',
+  move: '移动：按住点、标注、主体框拖动；按住弧线中段拖动可弯弧；主体框右下角手柄可缩放',
   recolor: '改色：先在工具栏“颜色”下拉选颜色，再点击一条线/弧/标注点/文字即可改色（选“默认色”恢复主题色）',
   del: '删除：点击点或文字移除；点击线段/弧线中部删除整条',
 };
@@ -1205,29 +1550,56 @@ function dist(a, b) {
 
 if (obsidian) {
   class PromptModal extends obsidian.Modal {
-    constructor(app, title, def, onSubmit) {
+    constructor(app, title, def, onSubmit, opts) {
       super(app);
       this.pTitle = title;
       this.pDef = def;
       this.pOnSubmit = onSubmit;
+      this.pOpts = opts || {};
     }
     onOpen() {
       this.titleEl.setText(this.pTitle);
-      const input = this.contentEl.createEl('input', { type: 'text' });
+      const multi = !!this.pOpts.multiline;
+      const selOpt = this.pOpts.select;
+      if (selOpt) {
+        const srow = this.contentEl.createDiv('fplot-prompt-select-row');
+        const slab = srow.createEl('span', { text: selOpt.label || '' });
+        slab.className = 'fplot-tb-label';
+        this.selectEl = srow.createEl('select');
+        this.selectEl.className = 'fplot-prompt-select';
+        for (const pair of selOpt.options || []) this.selectEl.appendChild(new Option(pair[1], pair[0]));
+        if (selOpt.value !== undefined) this.selectEl.value = selOpt.value;
+      }
+      const input = multi
+        ? this.contentEl.createEl('textarea')
+        : this.contentEl.createEl('input', { type: 'text' });
       input.value = this.pDef;
-      input.className = 'fplot-prompt-input';
+      input.className = multi ? 'fplot-prompt-area' : 'fplot-prompt-input';
+      if (multi) {
+        input.rows = 3;
+        input.placeholder = '可多行输入，Ctrl+Enter 确定';
+      }
       const row = this.contentEl.createDiv('fplot-btn-row');
       const ok = row.createEl('button', { text: '确定', cls: 'mod-cta' });
       const cancel = row.createEl('button', { text: '取消' });
       const submit = () => {
         const v = input.value.trim();
+        const sv = this.selectEl ? this.selectEl.value : undefined;
         this.close();
-        this.pOnSubmit(v);
+        this.pOnSubmit(v, sv);
       };
       ok.addEventListener('click', submit);
       cancel.addEventListener('click', () => this.close());
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') submit();
+        if (e.isComposing) return;
+        if (multi) {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            submit();
+          }
+        } else if (e.key === 'Enter') {
+          submit();
+        }
       });
       setTimeout(() => {
         input.focus();
@@ -1250,6 +1622,9 @@ if (obsidian) {
       this.tool = 'line';
       this.chain = [];
       this.arc = null; // 弧线绘制状态：{a:[x,y]} 已点起点 / {a, e} 两端已点、待弯弧定型
+      this.linkFrom = null; // 主体箭头：已点的起点
+      this.linkFromBox = null;
+      this.hl = null; // 荧光笔正在涂画的轨迹 {pts:[...]}
       this.mouse = null;
       this.drag = null;
       this.bendDrag = null; // 按住弧线中段弯弧：{ei, off:[dx,dy]}
@@ -1261,12 +1636,31 @@ if (obsidian) {
       const root = this.contentEl;
       root.empty();
 
-      // 背景行
-      const bgBar = root.createDiv('fplot-toolbar');
+      // 彩带式工具栏（仿 Office 功能区：每行一个分区）
+      const ribbon = root.createDiv('fplot-ribbon');
+      const addRow = (title) => {
+        const row = ribbon.createDiv('fplot-ribbon-row');
+        const t = row.createDiv('fplot-ribbon-title');
+        t.setText(title);
+        return row.createDiv('fplot-ribbon-body');
+      };
+      const addLabel = (bar, text) => {
+        const sp = bar.createEl('span', { text: text });
+        sp.className = 'fplot-tb-label';
+        return sp;
+      };
       this.bgButtons = {};
-      const axisLabel = bgBar.createEl('span', { text: '坐标轴' });
-      axisLabel.className = 'fplot-tb-label';
-      this.axisSelect = bgBar.createEl('select');
+      this.toolButtons = {};
+      const toolLabel = {};
+      for (const pair of SKETCH_TOOLS) toolLabel[pair[0]] = pair[1];
+      const addTool = (bar, id) => {
+        this.toolButtons[id] = this.mkBtn(bar, toolLabel[id], () => this.setTool(id));
+      };
+
+      // 第 1 行：布局（坐标轴 / 时间轴数轴 / 空白）
+      const layoutBar = addRow('布局');
+      addLabel(layoutBar, '坐标轴');
+      this.axisSelect = layoutBar.createEl('select');
       this.axisSelect.className = 'fplot-axis-select';
       this.axisSelect.appendChild(new Option('选择象限', ''));
       for (const pair of [
@@ -1283,19 +1677,21 @@ if (obsidian) {
         if (!this.axisSelect.value) return;
         this.setBg({ k: 'axis', q: this.axisSelect.value });
       });
-      const tlLabel = bgBar.createEl('span', { text: '时间轴/数轴' });
-      tlLabel.className = 'fplot-tb-label';
-      this.timelineSelect = bgBar.createEl('select');
+      addLabel(layoutBar, '时间轴/数轴');
+      this.timelineSelect = layoutBar.createEl('select');
       this.timelineSelect.className = 'fplot-timeline-select';
       this.timelineSelect.appendChild(new Option('选择范围', ''));
-      for (const pair of TIMELINE_PRESETS) this.timelineSelect.appendChild(new Option(pair[1], pair[0]));
       this.timelineSelect.appendChild(new Option('自定义范围…', '__range__'));
       this.timelineSelect.addEventListener('change', () => {
-        const v = this.timelineSelect.value;
-        if (!v) return;
-        if (v === '__range__') {
-          this.syncBgSelects();
-          new PromptModal(this.app, '时间轴/数轴起止刻度（如 -3..3 或 -10..0）', '-3..3', (s) => {
+        if (this.timelineSelect.value !== '__range__') return;
+        this.syncBgSelects();
+        const cur =
+          this.data.bg && this.data.bg.k === 'timeline' ? timelineRange(this.data.bg) : [-3, 3];
+        new PromptModal(
+          this.app,
+          '时间轴/数轴起止刻度（如 -3..3 或 0..14）',
+          cur[0] + '..' + cur[1],
+          (s) => {
             let r;
             try {
               r = parseRange(s);
@@ -1304,42 +1700,47 @@ if (obsidian) {
               return;
             }
             this.setBg({ k: 'timeline', a: r[0], b: r[1] });
-          }).open();
-          return;
-        }
-        const parts = v.split('..');
-        this.setBg({ k: 'timeline', a: parseFloat(parts[0]), b: parseFloat(parts[1]) });
+          }
+        ).open();
       });
       this.syncBgSelects();
-      this.bgButtons['blank'] = this.mkBtn(bgBar, '空白', () => this.setBg(null));
-      bgBar.createDiv('fplot-sep');
-      this.mkBtn(bgBar, '撤销', () => this.undo());
-      this.mkBtn(bgBar, '清空图形', () => {
+      this.bgButtons['blank'] = this.mkBtn(layoutBar, '空白（透明底）', () => this.setBg(null));
+
+      // 第 2 行：线条
+      const lineBar = addRow('线条');
+      for (const id of ['line', 'arrow', 'dash', 'wave', 'arc', 'arcDash', 'hl']) addTool(lineBar, id);
+
+      // 第 3 行：图形 / 文字
+      const shapeBar = addRow('图形文字');
+      addTool(shapeBar, 'mark');
+      addTool(shapeBar, 'text');
+      addTool(shapeBar, 'box');
+      addTool(shapeBar, 'link');
+
+      // 第 4 行：操作
+      const opBar = addRow('操作');
+      addTool(opBar, 'move');
+      addTool(opBar, 'recolor');
+      addLabel(opBar, '颜色');
+      this.colorSelect = opBar.createEl('select');
+      this.colorSelect.className = 'fplot-color-select';
+      for (const pair of SKETCH_COLORS) this.colorSelect.appendChild(new Option(pair[1], pair[0]));
+      addTool(opBar, 'del');
+      // 撤销 / 清空图形属于高风险操作，用弹性空白推到最右侧
+      opBar.createDiv('fplot-ribbon-spacer');
+      opBar.createDiv('fplot-sep');
+      this.mkBtn(opBar, '撤销', () => this.undo());
+      this.mkBtn(opBar, '清空图形', () => {
         if (!this.data.els.length) return;
         this.pushUndo();
         this.data.els = [];
         this.chain = [];
         this.arc = null;
+        this.linkFrom = null;
+        this.linkFromBox = null;
+        this.hl = null;
         this.render();
       });
-
-      // 工具行
-      const toolBar = root.createDiv('fplot-toolbar');
-      this.toolButtons = {};
-      for (const pair of SKETCH_TOOLS) {
-        const id = pair[0];
-        this.toolButtons[id] = this.mkBtn(toolBar, pair[1], () => this.setTool(id));
-      }
-      const shapeLabel = toolBar.createEl('span', { text: '图形' });
-      shapeLabel.className = 'fplot-tb-label';
-      this.shapeSelect = toolBar.createEl('select');
-      this.shapeSelect.className = 'fplot-shape-select';
-      for (const pair of MARK_SHAPES) this.shapeSelect.appendChild(new Option(pair[1], pair[0]));
-      const colorLabel = toolBar.createEl('span', { text: '颜色' });
-      colorLabel.className = 'fplot-tb-label';
-      this.colorSelect = toolBar.createEl('select');
-      this.colorSelect.className = 'fplot-color-select';
-      for (const pair of SKETCH_COLORS) this.colorSelect.appendChild(new Option(pair[1], pair[0]));
 
       // 画布
       const wrap = root.createDiv('fplot-canvas-wrap');
@@ -1382,13 +1783,7 @@ if (obsidian) {
         this.axisSelect.value = bg && bg.k === 'axis' ? bg.q || '1' : '';
       }
       if (this.timelineSelect) {
-        if (bg && bg.k === 'timeline') {
-          const r = timelineRange(bg);
-          const key = r[0] + '..' + r[1];
-          this.timelineSelect.value = TIMELINE_PRESETS.some((p) => p[0] === key) ? key : '__range__';
-        } else {
-          this.timelineSelect.value = '';
-        }
+        this.timelineSelect.value = bg && bg.k === 'timeline' ? '__range__' : '';
       }
     }
 
@@ -1397,6 +1792,8 @@ if (obsidian) {
       this.data.bg = bg;
       this.chain = [];
       this.arc = null;
+      this.linkFrom = null;
+      this.linkFromBox = null;
       this.syncBgSelects();
       this.render();
     }
@@ -1404,6 +1801,8 @@ if (obsidian) {
     setTool(id) {
       this.endChain();
       this.endArc();
+      this.linkFrom = null;
+      this.linkFromBox = null;
       this.tool = id;
       for (const pair of SKETCH_TOOLS) {
         this.toolButtons[pair[0]].toggleClass('fplot-active', pair[0] === id);
@@ -1422,9 +1821,11 @@ if (obsidian) {
     }
 
     undo() {
-      if (this.chain.length || this.arc) {
+      if (this.chain.length || this.arc || this.linkFrom) {
         this.chain = [];
         this.arc = null;
+        this.linkFrom = null;
+        this.linkFromBox = null;
         this.render();
         return;
       }
@@ -1513,6 +1914,35 @@ if (obsidian) {
         } else if (el.k === 'mark') {
           const d = dist2(p, [el.x, el.y]);
           if (d < 256 && (!best || d < best.d)) best = { d: d, type: 'mark', ei: ei };
+        } else if (el.k === 'box') {
+          const w = el.w || 120;
+          const h = el.h || 56;
+          const hx = el.x + w;
+          const hy = el.y + h;
+          if (dist2(p, [hx, hy]) < 144) {
+            // 右下角缩放手柄（优先于框体本身）
+            if (!best || 0.1 < best.d) best = { d: 0.1, type: 'boxResize', ei: ei };
+          } else {
+            const inX = p[0] >= el.x - 6 && p[0] <= el.x + w + 6;
+            const inY = p[1] >= el.y - 6 && p[1] <= el.y + h + 6;
+            if (inX && inY) {
+              // d 取 200 左右：框内若有文字/标注点（距离平方更小）优先拖它们，后建的框优先
+              const d = 200 - ei * 0.001;
+              if (!best || d < best.d) best = { d: d, type: 'box', ei: ei };
+            }
+          }
+        } else if (el.k === 'hl') {
+          let dmin = Infinity;
+          const pts = el.pts || [];
+          for (let i = 0; i + 1 < pts.length; i++) {
+            dmin = Math.min(dmin, segDist2(p, pts[i], pts[i + 1]));
+          }
+          if (pts.length === 1) dmin = dist2(p, pts[0]);
+          if (dmin < 100 && (!best || dmin < best.d)) best = { d: dmin, type: 'hl', ei: ei };
+        } else if (el.k === 'link') {
+          const le = resolveLinkEnds(this.data.els, el);
+          const d = segDist2(p, le.a, le.b);
+          if (d < 49 && (!best || d < best.d)) best = { d: d, type: 'link', ei: ei };
         }
       });
       return best;
@@ -1561,6 +1991,10 @@ if (obsidian) {
             const d = segDist2(p, sm[i], sm[i + 1]);
             if (d < 49 && (!best || d < best.d)) best = { d: d, ei: ei };
           }
+        } else if (el.k === 'link') {
+          const le = resolveLinkEnds(this.data.els, el);
+          const d = segDist2(p, le.a, le.b);
+          if (d < 49 && (!best || d < best.d)) best = { d: d, ei: ei };
         }
       });
       return best ? best.ei : null;
@@ -1587,6 +2021,10 @@ if (obsidian) {
               const d = segDist2(p, sm[i], sm[i + 1]);
               if (d < 49 && (!best || d < best.d)) best = { d: d, type: 'seg', ei: ei };
             }
+          } else if (el.k === 'link') {
+            const le = resolveLinkEnds(this.data.els, el);
+            const d = segDist2(p, le.a, le.b);
+            if (d < 49 && (!best || d < best.d)) best = { d: d, type: 'seg', ei: ei };
           }
         });
       }
@@ -1617,6 +2055,27 @@ if (obsidian) {
       } else if (d.type === 'mark') {
         el.x = q[0];
         el.y = q[1];
+      } else if (d.type === 'box') {
+        if (this.dragOff) {
+          el.x = Math.round(q[0] - this.dragOff[0]);
+          el.y = Math.round(q[1] - this.dragOff[1]);
+        } else {
+          el.x = q[0];
+          el.y = q[1];
+        }
+      } else if (d.type === 'boxResize') {
+        el.w = Math.max(40, Math.round(q[0] - el.x));
+        el.h = Math.max(28, Math.round(q[1] - el.y));
+      } else if (d.type === 'link' && this.dragOrig) {
+        // 拖动整条关系箭头：两端一起移动
+        const dx = q[0] - this.dragStart[0];
+        const dy = q[1] - this.dragStart[1];
+        el.a = [this.dragOrig.a[0] + dx, this.dragOrig.a[1] + dy];
+        el.b = [this.dragOrig.b[0] + dx, this.dragOrig.b[1] + dy];
+      } else if (d.type === 'hl' && this.dragOrig) {
+        const dx = q[0] - this.dragStart[0];
+        const dy = q[1] - this.dragStart[1];
+        el.pts = this.dragOrig.pts.map((p) => [p[0] + dx, p[1] + dy]);
       }
     }
 
@@ -1637,26 +2096,148 @@ if (obsidian) {
         this.chain.push(q);
         this.render();
       } else if (this.tool === 'mark') {
-        const shape = this.shapeSelect ? this.shapeSelect.value : 'circle';
         const col = this.getColor();
-        new PromptModal(this.app, '标注文字（留空则只放图形）', '', (v) => {
+        // 点击已有标注点 → 修改图形与文字；点击空白 → 新建标注点（弹窗里选图形）
+        const old = findMarkAt(this.data.els, p);
+        if (old) {
+          new PromptModal(
+            this.app,
+            '修改标注点（图形与文字）',
+            old.s || '',
+            (v, shape) => {
+              this.pushUndo();
+              if (shape) old.shape = shape;
+              if (v) old.s = v;
+              else delete old.s;
+              this.render();
+            },
+            { select: { label: '图形', options: MARK_SHAPES, value: old.shape || 'circle' } }
+          ).open();
+        } else {
+          new PromptModal(
+            this.app,
+            '新建标注点：选图形并填标注文字（留空只放图形）',
+            '',
+            (v, shape) => {
+              this.pushUndo();
+              const el = { k: 'mark', x: q[0], y: q[1], shape: shape || 'circle' };
+              this.lastMarkShape = shape || 'circle';
+              if (v) el.s = v;
+              if (col) el.color = col;
+              this.data.els.push(el);
+              this.render();
+            },
+            { select: { label: '图形', options: MARK_SHAPES, value: this.lastMarkShape || 'circle' } }
+          ).open();
+        }
+      } else if (this.tool === 'text') {
+        const col = this.getColor();
+        // 点击已有文字 → 编辑；点击空白 → 新建文字
+        const oldTxt = findTextAt(this.data.els, p);
+        if (oldTxt) {
+          new PromptModal(
+            this.app,
+            '修改文字（Ctrl+Enter 确定）',
+            oldTxt.s || '',
+            (v) => {
+              this.pushUndo();
+              if (v) oldTxt.s = v;
+              else delete oldTxt.s;
+              this.render();
+            },
+            { multiline: true }
+          ).open();
+        } else {
+          new PromptModal(this.app, '文字标注（可多行，Ctrl+Enter 确定）', '', (v) => {
+            if (v) {
+              this.pushUndo();
+              const el = { k: 'text', x: q[0], y: q[1], s: v };
+              if (col) el.color = col;
+              this.data.els.push(el);
+              this.render();
+            }
+          }, { multiline: true }).open();
+        }
+      } else if (this.tool === 'box') {
+        const col = this.getColor();
+        // 点击已有主体框 → 修改文字与框形；点击空白 → 新建主体框
+        const oldBox = findBoxAt(this.data.els, p);
+        if (oldBox) {
+          new PromptModal(
+            this.app,
+            '修改主体框文字与框形（Ctrl+Enter 确定）',
+            oldBox.s || '',
+            (v, shape) => {
+              this.pushUndo();
+              if (shape) oldBox.shape = shape;
+              if (v) oldBox.s = v;
+              else delete oldBox.s;
+              this.render();
+            },
+            {
+              multiline: true,
+              select: { label: '框形', options: BOX_SHAPES, value: oldBox.shape || 'rect' },
+            }
+          ).open();
+        } else {
+          new PromptModal(
+            this.app,
+            '新建主体框：选框形并填主体名称（可多行，Ctrl+Enter 确定）',
+            '',
+            (v, shape) => {
+              const lines = v ? v.split(/\r?\n/) : [];
+              const fs = 13;
+              let w = 60;
+              for (const ln of lines) w = Math.max(w, textWidth(ln, fs) + 28);
+              const h = Math.max(46, lines.length * (fs + 4) + 22);
+              this.pushUndo();
+              const el = {
+                k: 'box',
+                id: newBoxId(this.data.els),
+                x: Math.round(q[0] - w / 2),
+                y: Math.round(q[1] - h / 2),
+                w: Math.round(w),
+                h: Math.round(h),
+                shape: shape || 'rect',
+              };
+              this.lastBoxShape = shape || 'rect';
+              if (lines.length) el.s = lines.join('\n');
+              if (col) el.color = col;
+              this.data.els.push(el);
+              this.render();
+            },
+            {
+              multiline: true,
+              select: { label: '框形', options: BOX_SHAPES, value: this.lastBoxShape || 'rect' },
+            }
+          ).open();
+        }
+      } else if (this.tool === 'link') {
+        if (!this.linkFrom) {
+          this.linkFrom = q;
+          this.linkFromBox = findBoxAt(this.data.els, q);
+          this.render();
+          return;
+        }
+        const fromBox = this.linkFromBox || null;
+        const toBox = findBoxAt(this.data.els, q);
+        // 起/终点命中主体框时记录框 id，框移动/改大小时箭头自动跟随吸附
+        const el = {
+          k: 'link',
+          a: this.linkFrom.slice(),
+          b: q.slice(),
+        };
+        if (fromBox && fromBox.id) el.fromId = fromBox.id;
+        if (toBox && toBox.id) el.toId = toBox.id;
+        this.linkFrom = null;
+        this.linkFromBox = null;
+        const col = this.getColor();
+        new PromptModal(this.app, '箭头上的关系标注（可留空）', '', (v) => {
           this.pushUndo();
-          const el = { k: 'mark', x: q[0], y: q[1], shape: shape };
           if (v) el.s = v;
           if (col) el.color = col;
           this.data.els.push(el);
           this.render();
-        }).open();
-      } else if (this.tool === 'text') {
-        const col = this.getColor();
-        new PromptModal(this.app, '文字标注', '', (v) => {
-          if (v) {
-            this.pushUndo();
-            const el = { k: 'text', x: q[0], y: q[1], s: v };
-            if (col) el.color = col;
-            this.data.els.push(el);
-            this.render();
-          }
         }).open();
       } else if (this.tool === 'recolor') {
         const ei = this.pickElement(p);
@@ -1693,6 +2274,12 @@ if (obsidian) {
         if (this.chain.length >= 3 && dist(this.chain[this.chain.length - 1], this.chain[this.chain.length - 2]) < 8) {
           this.chain.pop();
         }
+        if (this.tool === 'link' && this.linkFrom) {
+          this.linkFrom = null;
+          this.linkFromBox = null;
+          this.render();
+          return;
+        }
         this.endChain();
       });
       this.svg.addEventListener('contextmenu', (ev) => {
@@ -1705,17 +2292,35 @@ if (obsidian) {
           this.render();
           return;
         }
+        if (this.tool === 'link' && this.linkFrom) {
+          this.linkFrom = null;
+          this.linkFromBox = null;
+          this.render();
+          return;
+        }
         this.endChain();
       });
       this.svg.addEventListener('mousemove', (ev) => {
         const p = this.ptFromEvent(ev);
         if (!p) return;
         this.mouse = p;
+        if (this.hl) {
+          const last = this.hl.pts[this.hl.pts.length - 1];
+          if (!last || dist2(p, last) > 9) this.hl.pts.push([p[0], p[1]]);
+        }
         if (this.drag) this.applyDrag(p);
         else if (this.bendDrag) this.applyBendDrag(p);
         this.render();
       });
       this.svg.addEventListener('mousedown', (ev) => {
+        if (this.tool === 'hl') {
+          const p = this.ptFromEvent(ev);
+          if (!p) return;
+          ev.preventDefault();
+          this.hl = { pts: [[p[0], p[1]]] };
+          this.render();
+          return;
+        }
         if (this.tool !== 'move') return;
         const p = this.ptFromEvent(ev);
         if (!p) return;
@@ -1724,6 +2329,12 @@ if (obsidian) {
           ev.preventDefault();
           this.pushUndo();
           this.drag = hit;
+          this.dragStart = p.slice();
+          const hel = this.data.els[hit.ei];
+          this.dragOrig = null;
+          if (hel && hel.k === 'link') this.dragOrig = { a: hel.a.slice(), b: hel.b.slice() };
+          if (hel && hel.k === 'hl') this.dragOrig = { pts: hel.pts.map((pt) => pt.slice()) };
+          this.dragOff = hel && hel.k === 'box' ? [p[0] - hel.x, p[1] - hel.y] : null;
         } else {
           // 没抓到点：试试弧身（按住中段弯弧）
           const bh = this.arcBendHit(p);
@@ -1734,14 +2345,33 @@ if (obsidian) {
           }
         }
       });
+      const finishHl = () => {
+        if (!this.hl) return;
+        const pts = this.hl.pts.map((p) => [Math.round(p[0]), Math.round(p[1])]);
+        this.hl = null;
+        if (pts.length) {
+          this.pushUndo();
+          const el = { k: 'hl', pts: pts, w: 16 };
+          const col = this.getColor();
+          if (col) el.color = col;
+          this.data.els.push(el);
+        }
+        this.render();
+      };
       const up = () => {
+        if (this.hl) finishHl();
         this.drag = null;
         this.bendDrag = null;
+        this.dragOrig = null;
+        this.dragOff = null;
       };
       this.svg.addEventListener('mouseup', up);
       this.svg.addEventListener('mouseleave', () => {
+        if (this.hl) finishHl();
         this.drag = null;
         this.bendDrag = null;
+        this.dragOrig = null;
+        this.dragOff = null;
         this.mouse = null;
         this.render();
       });
@@ -1750,7 +2380,7 @@ if (obsidian) {
     render() {
       const chainTools =
         this.tool === 'line' || this.tool === 'arrow' || this.tool === 'dash' || this.tool === 'wave';
-      this.svg.innerHTML = buildSketchSVG(this.data, {
+      const opt = {
         chain: this.chain,
         chainWave: this.tool === 'wave',
         mouse: chainTools && this.mouse ? this.snapPt(this.mouse) : null,
@@ -1758,7 +2388,16 @@ if (obsidian) {
           this.isArcTool(this.tool) && this.arc
             ? { a: this.arc.a, e: this.arc.e || null, mouse: this.mouse ? this.snapPt(this.mouse) : null }
             : null,
-      });
+      };
+      if (this.hl) opt.hl = { pts: this.hl.pts, color: this.getColor() };
+      // 主体箭头：已点起点、等待终点时画预览线
+      if (this.tool === 'link' && this.linkFrom && this.mouse) {
+        const mp = this.snapPt(this.mouse);
+        let pa = this.linkFrom;
+        if (this.linkFromBox) pa = boxBorderPoint(this.linkFromBox, mp);
+        opt.linkPreview = { a: pa, b: mp };
+      }
+      this.svg.innerHTML = buildSketchSVG(this.data, opt, true);
     }
   }
 

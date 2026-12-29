@@ -4,6 +4,117 @@
   width: min(940px, 94vw);
 }
 
+/* 彩带式分区工具栏（仿 Office 功能区：每行一个分区，左侧分区名） */
+.fplot-ribbon {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 4px 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--background-secondary);
+}
+
+.fplot-ribbon-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.fplot-ribbon-row:last-child {
+  border-bottom: none;
+}
+
+.fplot-ribbon-title {
+  flex: 0 0 58px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  border-right: 1px solid var(--background-modifier-border);
+  padding-right: 8px;
+  text-align: right;
+  user-select: none;
+}
+
+.fplot-ribbon-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.fplot-ribbon-body button {
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid #1e3a5f;
+  background: #1e3a5f;
+  color: #ffffff;
+  font-size: 12.5px;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.fplot-ribbon-body button:hover {
+  background: #2b5584;
+  border-color: #2b5584;
+  color: #ffffff;
+}
+
+.fplot-ribbon-body button.fplot-active {
+  background-color: #c4b5fd !important;
+  border-color: #a78bfa !important;
+  color: #111111 !important;
+  font-weight: 600;
+}
+
+.fplot-ribbon-body button.fplot-active:hover {
+  background-color: #d5ccfe !important;
+  color: #111111 !important;
+}
+
+.fplot-ribbon-body select {
+  height: 28px;
+  font-size: 12.5px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background-color: #1e3a5f;
+  border: 1px solid #1e3a5f;
+  color: #ffffff;
+}
+
+.fplot-ribbon-body select option {
+  background-color: #1e3a5f;
+  color: #ffffff;
+}
+
+.fplot-ribbon-body select:hover {
+  background-color: #2b5584;
+  border-color: #2b5584;
+}
+
+.fplot-ribbon .fplot-tb-label {
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.fplot-ribbon .fplot-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--background-modifier-border);
+  margin: 0 4px;
+}
+
+.fplot-ribbon-spacer {
+  flex: 1 1 auto;
+  min-width: 12px;
+}
+
 .fplot-toolbar {
   display: flex;
   gap: 6px;
@@ -76,4 +187,40 @@
 .fplot-prompt-input {
   width: 100%;
   margin: 8px 0;
+}
+
+.fplot-prompt-area {
+  width: 100%;
+  min-height: 86px;
+  margin: 8px 0;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+.fplot-prompt-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+}
+
+.fplot-prompt-select-row .fplot-tb-label {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.fplot-prompt-select {
+  flex: 1;
+  height: 30px;
+  border-radius: 6px;
+  background-color: #1e3a5f;
+  border: 1px solid #1e3a5f;
+  color: #ffffff;
+}
+
+.fplot-prompt-select option {
+  background-color: #1e3a5f;
+  color: #ffffff;
 }
